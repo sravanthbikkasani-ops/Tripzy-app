@@ -14,7 +14,7 @@ const GEMINI_API_KEY = import.meta.env.VITE_GEMINI_API_KEY || ""; // optional: w
 const SERPAPI_KEY = import.meta.env.VITE_SERPAPI_KEY || ""; // optional: live hotel rates (Google Hotels engine); Gemini takes over automatically if SerpApi is empty or fails
 const CONCIERGE_WHATSAPP = "916281203278";
 const UPI_ID = "tripzy.pay@upi";
-const GEMINI_MODELS = ["gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
+const GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"];
 
 /* ---------- Supabase over plain fetch ---------- */
 const HAS_GEMINI_KEY = GEMINI_API_KEY.length > 20 && !GEMINI_API_KEY.includes("PASTE_");
