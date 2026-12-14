@@ -1,6 +1,6 @@
-import { HttpError, handle, int, json, readJson, requireEnv, text, upstream } from "../_lib/http.js";
-import { serverTotals } from "../_lib/totals.js";
-import type { PaymentOrderRequest, PaymentOrderResponse, TripPlan } from "../../src/shared/types/tripPlan";
+import { HttpError, handle, int, json, readJson, requireEnv, text, upstream } from "../http.js";
+import { serverTotals } from "../totals.js";
+import type { PaymentOrderRequest, PaymentOrderResponse, TripPlan } from "../../../src/shared/types/tripPlan";
 
 export const receiptFor = (planId: string) => `tz_${planId.replace(/[^A-Za-z0-9_-]/g, "")}`.slice(0, 40);
 const MAX_INR = 1_000_000;

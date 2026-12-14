@@ -3,16 +3,16 @@ import { createHash, createHmac } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as health from "../api/health";
 import * as plan from "../api/plan";
-import * as stt from "../api/stt";
-import * as tts from "../api/tts";
+import * as stt from "../api/voice";
+import * as tts from "../api/voice";
 import * as routes from "../api/routes";
 import * as hsearch from "../api/hotels/search";
 import * as hcheck from "../api/hotels/checkrate";
 import * as fsearch from "../api/flights/search";
 import * as tsearch from "../api/trains/search";
 import * as tpnr from "../api/trains/pnr";
-import * as pord from "../api/payments/order";
-import * as pver from "../api/payments/verify";
+import * as pord from "../api/payments";
+import * as pver from "../api/payments";
 import * as partner from "../api/partner/properties";
 import * as trailer from "../api/trailer/render";
 import { serverTotals } from "../api/_lib/totals";
@@ -253,4 +253,50 @@ describe("plan (Gemini -> TripPlan)", () => {
     let m = 0; mockFetch([[/generativelanguage/, () => { m++; return R({ error: "bad key" }, 403); }]]); expect((await plan.POST(post("/api/plan", { prompt: "x", destination: "Goa" }))).status).toBe(502); expect(m).toBe(1);
   });
   it("input validation", async () => { expect((await plan.POST(post("/api/plan", { prompt: "" }))).status).toBe(400); expect((await plan.POST(post("/api/plan", { prompt: "x".repeat(1600) }))).status).toBe(400); expect((await plan.POST(post("/api/plan", { prompt: "x", nights: 99 }))).status).toBe(400); });
+});
+
+/* ---------------- Hobby-plan consolidation (<= 12 functions, URLs unchanged) ---------------- */
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+const walk = (d: string): string[] => readdirSync(d).flatMap((n) => { const p = join(d, n); return statSync(p).isDirectory() ? walk(p) : [p]; });
+const vercel = JSON.parse(readFileSync("vercel.json", "utf8"));
+const functionFiles = walk("api").filter((f) => f.endsWith(".ts") && !f.split("/").some((s) => s.startsWith("_")) && !f.endsWith("tsconfig.json"));
+
+describe("Vercel Hobby function budget", () => {
+  it("has at most 12 functions (underscore folders are not functions)", () => { expect(functionFiles.length).toBeLessThanOrEqual(12); });
+  it("vercel.json `functions` lists only files that exist (a stale entry fails the deploy)", () => { for (const f of Object.keys(vercel.functions)) expect(existsSync(f), f).toBe(true); for (const f of functionFiles) expect(vercel.functions[f], `${f} needs maxDuration`).toBeTruthy(); });
+  it("every /api URL the frontend calls resolves: real file or rewrite", () => {
+    const src = readFileSync("src/services/api.ts", "utf8"); const urls = [...new Set([...src.matchAll(/["'`](\/api\/[a-z]+(?:\/[a-z]+)?)/g)].map((m) => m[1]))];
+    expect(urls.length).toBeGreaterThanOrEqual(12);
+    for (const u of urls) { const hasFile = existsSync(`${u.slice(1)}.ts`); const rw = vercel.rewrites.find((r: any) => r.source === u); expect(hasFile || rw, u).toBeTruthy(); if (rw) expect(existsSync(`${rw.destination.split("?")[0].slice(1)}.ts`), `${u} -> ${rw.destination}`).toBe(true); }
+  });
+  it("API rewrites come before the SPA fallback, which excludes /api", () => {
+    const i = vercel.rewrites.findIndex((r: any) => r.destination === "/index.html"); expect(i).toBe(vercel.rewrites.length - 1);
+    expect(new RegExp(`^${vercel.rewrites[i].source.replace(/^\//, "\\/")}$`).test("/api/stt")).toBe(false); expect(new RegExp(`^${vercel.rewrites[i].source.replace(/^\//, "\\/")}$`).test("/partner/upload")).toBe(true);
+  });
+});
+
+describe("merged dispatchers", () => {
+  it("voice: ?type= works (as after the rewrite), path fallback works, unknown type is 400", async () => {
+    process.env.SARVAM_API_KEY = "sv";
+    mockFetch([[/text-to-speech/, () => R({ audios: [Buffer.from("RIFF" + "\0".repeat(60)).toString("base64")] })]]);
+    const viaQuery = await tts.POST(new Request("http://x/api/voice?type=tts", { method: "POST", body: JSON.stringify({ text: "hello", language: "en-IN" }) }));
+    expect(viaQuery.status).toBe(200); expect((await viaQuery.json()).mime).toBe("audio/wav");
+    const viaPath = await tts.POST(new Request("http://x/api/tts", { method: "POST", body: JSON.stringify({ text: "hello", language: "en-IN" }) })); expect(viaPath.status).toBe(200);
+    const bad = await j(await tts.POST(new Request("http://x/api/voice?type=nope", { method: "POST", body: "{}" }))); expect(bad.status).toBe(400);
+    const none = await j(await tts.POST(new Request("http://x/api/voice", { method: "POST", body: "{}" }))); expect(none.status).toBe(400);
+  });
+  it("voice: a multipart STT body survives dispatch untouched", async () => {
+    process.env.SARVAM_API_KEY = "sv"; const calls = mockFetch([[/speech-to-text/, () => R({ transcript: "namaste", language_code: "hi-IN" })]]);
+    const fd = new FormData(); fd.append("audio", new Blob([new Uint8Array(500)], { type: "audio/webm" }), "s.webm"); fd.append("language", "hi-IN");
+    const r = await j(await stt.POST(new Request("http://x/api/voice?type=stt", { method: "POST", body: fd }))); expect(r.body.transcript).toBe("namaste"); expect((calls[0].init!.body as FormData).get("language_code")).toBe("hi-IN");
+  });
+  it("payments: ?action= and path dispatch both reach order/verify with the JSON body intact", async () => {
+    process.env.RAZORPAY_KEY_ID = "rzp_test_ID"; process.env.RAZORPAY_KEY_SECRET = "rzp_secret";
+    const forged = { order_id: "order_1", razorpay_payment_id: "pay_1", razorpay_signature: "0".repeat(64), plan_id: "p1" };
+    for (const url of ["http://x/api/payments?action=verify", "http://x/api/payments/verify"]) { const r = await j(await pver.POST(new Request(url, { method: "POST", body: JSON.stringify(forged) }))); expect(r.status).toBe(200); expect(r.body.verified).toBe(false); }
+    const o = await j(await pord.POST(new Request("http://x/api/payments?action=order", { method: "POST", body: JSON.stringify({ plan_id: "p1", plan_version: 1, amount: 5, traveller: { name: "A B", phone: "9876543210", email: "a@b.in" }, plan: { steps: [{ id: "a", type: "transit_leg", title: "t", mode: "train", fare: { base_fare: 1000, taxes: [], fees: [], total: 1000, cancellation_rules: [], provider: { name: "t", state: "live" } } }] } }) })));
+    expect(o.status).toBe(409); // reached the real order handler (price check), not the dispatcher
+    expect((await pord.POST(new Request("http://x/api/payments?action=refund", { method: "POST", body: "{}" }))).status).toBe(400);
+  });
 });

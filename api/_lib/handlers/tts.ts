@@ -1,5 +1,5 @@
-import { HttpError, handle, json, readJson, requireEnv, text, upstream, upstreamStatus } from "./_lib/http.js";
-import type { TtsResponse } from "../src/shared/types/tripPlan";
+import { HttpError, handle, json, readJson, requireEnv, text, upstream, upstreamStatus } from "../http.js";
+import type { TtsResponse } from "../../../src/shared/types/tripPlan";
 
 const LANGS = ["en-IN", "hi-IN", "kn-IN", "ta-IN", "te-IN"];
 const MAX_CHARS = 600; // keeps the base64 WAV response well under Vercel's ~4.5 MB response limit

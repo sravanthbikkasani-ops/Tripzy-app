@@ -1,5 +1,5 @@
-import { HttpError, handle, json, requireEnv, upstream, upstreamStatus } from "./_lib/http.js";
-import type { SttResponse } from "../src/shared/types/tripPlan";
+import { HttpError, handle, json, requireEnv, upstream, upstreamStatus } from "../http.js";
+import type { SttResponse } from "../../../src/shared/types/tripPlan";
 
 const LANGS = ["en-IN", "hi-IN", "kn-IN", "ta-IN", "te-IN"];
 const MAX_BYTES = 4_000_000; // Vercel Functions reject request bodies above ~4.5 MB

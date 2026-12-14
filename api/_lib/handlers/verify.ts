@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { HttpError, handle, json, readJson, requireEnv, text, upstream } from "../_lib/http.js";
+import { HttpError, handle, json, readJson, requireEnv, text, upstream } from "../http.js";
 import { receiptFor } from "./order.js";
-import type { PaymentVerifyResponse } from "../../src/shared/types/tripPlan";
+import type { PaymentVerifyResponse } from "../../../src/shared/types/tripPlan";
 
 const safeEq = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
