@@ -150,11 +150,11 @@ describe("reliability helpers", () => {
     const [x, y] = await Promise.all([c.get("k", mk), c.get("k", mk)]); expect([x, y, n]).toEqual([7, 7, 1]); await c.get("k", mk); expect(n).toBe(1);
     let m = 0; await expect(c.get("bad", async () => { m++; throw new Error("x"); })).rejects.toThrow(); await expect(c.get("bad", async () => { m++; throw new Error("x"); })).rejects.toThrow(); expect(m).toBe(2);
   });
-  it("Gemini: identical prompts cost one upstream call; 429 is retried with backoff and the next model is used", async () => {
+  it("Gemini: identical prompts cost one upstream call; 429 moves straight to the next model", async () => {
     process.env.GEMINI_API_KEY = "k"; geminiCache.clear(); const urls: string[] = []; let hits = 0;
     vi.stubGlobal("fetch", vi.fn(async (u: string) => { urls.push(String(u)); hits++; if (hits <= 2) return new Response(JSON.stringify({ error: { message: "quota" } }), { status: 429, headers: { "content-type": "application/json" } }); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "{\"ok\":1}" }] } }] }), { status: 200, headers: { "content-type": "application/json" } }); }));
     const q = [{ role: "user" as const, parts: [{ text: "hi" }] }]; const [a, b] = await Promise.all([geminiGenerate(q, { json: true }), geminiGenerate(q, { json: true })]);
-    expect(a.text).toBe("{\"ok\":1}"); expect(b.text).toBe(a.text); expect(hits).toBe(3); expect(urls[0]).toMatch(/gemini-3\.8-flash/); await geminiGenerate(q, { json: true }); expect(hits).toBe(3); delete process.env.GEMINI_API_KEY;
+    expect(a.text).toBe("{\"ok\":1}"); expect(b.text).toBe(a.text); expect(hits).toBe(3); expect(urls[0]).toMatch(/gemini-3\.5-flash-lite/); expect(urls[2]).toMatch(/gemini-3\.8-flash/); await geminiGenerate(q, { json: true }); expect(hits).toBe(3); delete process.env.GEMINI_API_KEY;
   }, 15000);
   it("client media fetch is cached and de-duplicated, and falls back to non-empty samples on error", async () => {
     clearMediaCache(); const f = vi.fn(async () => new Response(JSON.stringify({ city: "Goa", panoramas: [{ url: "https://upload.wikimedia.org/p.jpg", title: "p", source: "wikimedia" }], photos: [], hotel_photos: [], sources: { panoramas: "wikimedia", photos: "catalog" }, note: "" }), { status: 200, headers: { "content-type": "application/json" } })); vi.stubGlobal("fetch", f);
@@ -322,4 +322,30 @@ describe("Commons straight from the browser, and the ffmpeg helper", () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); })); expect(await commonsPhoto("Nowhere landmark India test2")).toBeNull();
   });
   it("ships the optional local ffmpeg stitcher and a quiet dev proxy", () => { expect(readFileSync("scripts/stitch-ffmpeg.mjs", "utf8")).toMatch(/libx264/); expect(JSON.parse(readFileSync("package.json", "utf8")).scripts["film:mp4"]).toMatch(/stitch-ffmpeg/); const v = readFileSync("vite.config.ts", "utf8"); expect(v).toMatch(/proxy\.on\("error"/); expect(v).toMatch(/provider_pending/); });
+});
+
+describe("Gemini cascade: five current models, fail fast, then offline", () => {
+  const q = [{ role: "user" as const, parts: [{ text: "plan" }] }]; const okBody = JSON.stringify({ candidates: [{ content: { parts: [{ text: "{\"ok\":1}" }] } }] });
+  beforeEach(() => { process.env.GEMINI_API_KEY = "k"; geminiCache.clear(); }); afterEach(() => { delete process.env.GEMINI_API_KEY; vi.useRealTimers(); });
+  it("uses exactly the five requested ids in order and none of the retired ones", async () => {
+    const { GEMINI_MODELS, MAX_OUTPUT_TOKENS, PER_MODEL_MS, TOTAL_MS } = await import("../api/_lib/gemini");
+    expect(GEMINI_MODELS).toEqual(["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen"]);
+    expect(GEMINI_MODELS.some((m) => /gemini-2\.0|3-pro-preview/.test(m))).toBe(false); expect(MAX_OUTPUT_TOKENS).toBeGreaterThanOrEqual(1800); expect(MAX_OUTPUT_TOKENS).toBeLessThanOrEqual(2400);
+    expect(PER_MODEL_MS).toBeGreaterThanOrEqual(5000); expect(PER_MODEL_MS).toBeLessThanOrEqual(6000); expect(TOTAL_MS).toBeLessThan(25_000);
+  });
+  it("503, 429 and 404 each move to the next model without retrying the same one; the winner and the token cap are used", async () => {
+    const seen: { url: string; max: number }[] = []; const codes = [503, 429, 404]; let n = 0;
+    vi.stubGlobal("fetch", vi.fn(async (u: string, init: RequestInit) => { seen.push({ url: String(u), max: JSON.parse(String(init.body)).generationConfig.maxOutputTokens }); const c = codes[n++]; return c ? new Response(JSON.stringify({ error: { message: "x" } }), { status: c, headers: { "content-type": "application/json" } }) : new Response(okBody, { status: 200, headers: { "content-type": "application/json" } }); }));
+    const r = await geminiGenerate(q, { json: true }); expect(r.model).toBe("gemini-3.6-flash"); expect(seen.map((x) => x.url.match(/models\/([^:]+)/)![1])).toEqual(["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]); expect(seen.every((x) => x.max === 2200)).toBe(true);
+  });
+  it("a hung model is abandoned after about 5.5 s and the next one answers", async () => {
+    vi.useFakeTimers(); let n = 0;
+    vi.stubGlobal("fetch", vi.fn((_u: string, init: RequestInit) => { n++; if (n === 1) return new Promise((_res, rej) => init.signal?.addEventListener("abort", () => rej(Object.assign(new Error("aborted"), { name: "AbortError" })))); return Promise.resolve(new Response(okBody, { status: 200, headers: { "content-type": "application/json" } })); }));
+    const p = geminiGenerate(q, { json: true }); await vi.advanceTimersByTimeAsync(5_600); const r = await p; expect(r.model).toBe("gemini-3.1-flash-lite"); expect(n).toBe(2);
+  });
+  it("when all five fail the error surfaces within the 25 s browser limit so the app can use the offline planner", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { message: "overloaded" } }), { status: 503, headers: { "content-type": "application/json" } })));
+    const t = Date.now(); await expect(geminiGenerate(q, { json: true })).rejects.toMatchObject({ status: 503 }); expect((globalThis.fetch as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(5); expect(Date.now() - t).toBeLessThan(2000);
+  });
+  it("the browser waits 25 s for /api/plan", async () => { const { PLAN_TIMEOUT_MS } = await import("../src/services/api"); expect(PLAN_TIMEOUT_MS).toBe(25_000); const src = readFileSync("src/services/api.ts", "utf8"); expect(src.match(/timeoutMs: PLAN_TIMEOUT_MS/g)!.length).toBe(3); expect(src).not.toMatch(/58_000/); });
 });

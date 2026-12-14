@@ -1,3 +1,4 @@
+import { cached } from "./quota.js";
 import { createHash } from "node:crypto";
 import { HttpError, clamp, env, providerInfo, requireEnv, upstream } from "./http.js";
 import { geocode } from "./geo.js";
@@ -72,8 +73,9 @@ async function photosFor(codes: number[]): Promise<Map<number, HotelPhoto[]>> {
   return out;
 }
 
-export async function searchHotels(req: HotelSearchRequest, opts: { maxOffers?: number } = {}): Promise<HotelSearchResponse> {
-  const headers = hotelbedsHeaders(); // throws PendingError first when keys are missing
+export const searchHotels = (req: HotelSearchRequest, opts: { maxOffers?: number } = {}): Promise<HotelSearchResponse> => { hotelbedsHeaders(); requireEnv("Geoapify routing", "GEOAPIFY_API_KEY"); /* throws PendingError first when keys are missing, before anything is cached */ return cached("hotels", { req, max: opts.maxOffers }, () => searchHotelsLive(req, opts), { shouldCache: (r) => r.offers.length > 0 }); };
+async function searchHotelsLive(req: HotelSearchRequest, opts: { maxOffers?: number } = {}): Promise<HotelSearchResponse> {
+  const headers = hotelbedsHeaders();
   const where = await geocode(req.destination);
   const nights = nightsBetween(req.checkin, req.checkout);
   const body = {

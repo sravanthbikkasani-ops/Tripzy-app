@@ -1,6 +1,7 @@
 import { HttpError, handle, int, isoDate, json, readJson, text } from "./_lib/http.js";
 import { geminiGenerate, type GeminiContent } from "./_lib/gemini.js";
 import { buildPlan } from "./_lib/planBuild.js";
+import { disrupt, parseDisruptRequest } from "./_lib/disrupt.js";
 import type { GenerateResponse, PlanRequest, PlanResponse } from "../src/shared/types/tripPlan";
 
 const LANGS = ["en-IN", "hi-IN", "kn-IN", "ta-IN", "te-IN"];
@@ -28,6 +29,7 @@ async function generate(b: Record<string, unknown>, req: Request): Promise<Respo
 export const POST = handle(async (req) => {
   const b = await readJson(req, 120_000);
   if (b.task === "generate") return generate(b, req);
+  if (b.mode === "disrupt") { const site = req.headers.get("sec-fetch-site"); if (site && site !== "same-origin" && site !== "none") throw new HttpError(403, "This endpoint can only be used from the Tripzy app."); return json(await disrupt(parseDisruptRequest(b))); }
   const body: PlanRequest = {
     prompt: text(b.prompt, "prompt", 20_000, false),
     language: LANGS.includes(String(b.language)) ? (b.language as PlanRequest["language"]) : undefined,

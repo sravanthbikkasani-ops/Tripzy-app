@@ -1,3 +1,4 @@
+import SafeImg from "./SafeImg";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BadgeCheck, ImageOff } from "lucide-react";
 import type { HotelPhoto, StayLeg } from "../shared/types/tripPlan";
@@ -82,7 +83,7 @@ export default function RoomTour360({ stay }: { stay: StayLeg }) {
                 {groups.map((g, i) => <button key={g.code} role="tab" aria-selected={i === active} onClick={() => setActive(i)} className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold ${i === active ? "bg-blue-700 text-white" : "bg-slate-100 text-slate-700"}`}>{g.name} ({g.photos.length})</button>)}
               </div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {groups[Math.min(active, groups.length - 1)].photos.map((p, i) => <figure key={p.url + i} className="m-0 overflow-hidden rounded-xl bg-slate-100"><img src={p.url} alt={p.caption ?? `${stay.hotel_name} ${groups[active].name}`} loading="lazy" className="aspect-[4/3] w-full object-cover" /></figure>)}
+                {groups[Math.min(active, groups.length - 1)].photos.map((p, i) => <figure key={p.url + i} className="m-0 overflow-hidden rounded-xl bg-slate-100"><SafeImg src={p.url} alt={p.caption ?? `${stay.hotel_name} ${groups[active].name}`} className="aspect-[4/3] w-full object-cover" /></figure>)}
               </div>
             </div>
           ) : (

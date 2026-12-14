@@ -1,4 +1,4 @@
-import { TtlCache } from "../cache.js";
+import { cached, resetQuotaCache } from "../quota.js";
 import { HttpError, handle, json, upstream } from "../http.js";
 
 /**
@@ -50,10 +50,9 @@ async function commons(query: string, width: number, keep: (w: number, h: number
 }
 const dedupe = (a: MediaItem[]) => { const s = new Set<string>(); return a.filter((x) => (s.has(x.url) ? false : (s.add(x.url), true))); };
 
-const mediaCache = new TtlCache<MediaResponse>(15 * 60_000, 80);
-export const clearMediaCache = () => mediaCache.clear();
-/** Cached 15 min per city and de-duplicated while in flight (Commons is slow and rate-limited). Each Commons call has a 7 s timeout; any failure falls through to the curated catalog. */
-export const findMedia = (city: string, limit = 6): Promise<MediaResponse> => mediaCache.get(`${city.toLowerCase()}|${limit}`, () => findMediaUncached(city, limit));
+export const clearMediaCache = () => resetQuotaCache();
+/** Cached 2 h per city (memory + Supabase `api_cache`) and de-duplicated while in flight (Commons is slow and rate-limited). Each Commons call has a 7 s timeout; any failure falls through to the curated catalog. */
+export const findMedia = (city: string, limit = 6): Promise<MediaResponse> => cached("media", { city, limit }, () => findMediaUncached(city, limit), { shouldCache: (m) => ((m as MediaResponse).panoramas?.length ?? 0) + ((m as MediaResponse).photos?.length ?? 0) > 0 });
 async function findMediaUncached(city: string, limit: number): Promise<MediaResponse> {
   const isPano = (w: number, h: number) => w >= 4000 && h > 0 && Math.abs(w / h - 2) < 0.08; // equirectangular is 2:1
   const isPhoto = (w: number, h: number) => w >= 1200 && h >= 700 && w / h < 2.2;

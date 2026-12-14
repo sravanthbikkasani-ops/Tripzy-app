@@ -1,3 +1,4 @@
+import SafeImg from "../components/SafeImg";
 import { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Loader2, Plus, Trash2, UploadCloud } from "lucide-react";
 import RoomTour360 from "../components/RoomTour360";
@@ -75,7 +76,7 @@ export default function PartnerUploadPage({ onBack }: { onBack?: () => void }) {
         {touched && rooms.length === 0 && <p role="alert" className="text-xs font-semibold text-red-600">Add at least one room panorama.</p>}
         {rooms.map((r) => (
           <div key={r.key} className="space-y-2 rounded-xl bg-slate-50 p-3">
-            <div className="flex items-center gap-2"><img src={r.url} alt="" className="h-12 w-24 rounded-md object-cover" /><input value={r.name} onChange={(e) => upd(r.key, { name: e.target.value })} aria-label="Room name" className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2 py-1.5 text-sm text-slate-900" />
+            <div className="flex items-center gap-2"><SafeImg src={r.url} alt="Room photo" className="h-12 w-24 rounded-md object-cover" /><input value={r.name} onChange={(e) => upd(r.key, { name: e.target.value })} aria-label="Room name" className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2 py-1.5 text-sm text-slate-900" />
               <select value={r.code} onChange={(e) => upd(r.key, { code: e.target.value })} aria-label="Room type" className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"><option value="HAB">Standard (HAB)</option><option value="DBL">Double</option><option value="SUI">Suite</option><option value="FAM">Family</option></select>
               <button type="button" aria-label={`Remove ${r.name}`} onClick={() => { URL.revokeObjectURL(r.url); setRooms((x) => x.filter((o) => o.key !== r.key)); }} className="rounded-lg bg-red-50 p-2 text-red-600"><Trash2 size={16} /></button></div>
             <div className="text-[11px] text-slate-500">{r.w} × {r.h}px · {(r.file.size / 1048576).toFixed(1)} MB</div>

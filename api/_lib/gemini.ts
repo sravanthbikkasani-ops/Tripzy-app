@@ -2,13 +2,13 @@ import { HttpError, requireEnv, upstream, upstreamStatus } from "./http.js";
 import { TtlCache, hashKey } from "./cache.js";
 
 /**
- * Tried in order; the first that answers wins. A 404 means Google has retired that model id, so the next one is tried (cheap and fast).
- * "Gemini request failed (404)" on the preview deployment was this list going stale: gemini-2.0-flash was shut down on 1 Jun 2026 and
- * gemini-3-flash-preview was superseded. Ids below follow https://ai.google.dev/gemini-api/docs/deprecations; edit here when Google retires one.
+ * Fallback cascade, fastest / most spare capacity first. A model that answers 503 (overloaded), 429 (rate limit), 404 (not available), any other 5xx,
+ * an empty answer, or no answer within PER_MODEL_MS is skipped at once and the next one is tried; only when all five fail does the caller fall back to the offline planner.
+ * Retired ids (gemini-2.0-flash, gemini-2.0-flash-lite, gemini-3-pro-preview) must not be added back. Edit this list when Google retires or adds a model.
  */
-export const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"];
-const PER_CALL_MS = 25_000, TOTAL_MS = 52_000;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen"];
+/** Tight per-attempt timeout so a stalled model fails fast. 5 x 5.5 s plus pauses stays under TOTAL_MS, which stays under the browser's 25 s limit. */
+export const PER_MODEL_MS = 5_500, TOTAL_MS = 23_000, MAX_OUTPUT_TOKENS = 2_200;
 
 export interface GeminiContent { role: "user" | "model"; parts: { text: string }[] }
 
@@ -33,30 +33,29 @@ export function geminiGenerate(contents: GeminiContent[], opts: { json?: boolean
 }
 async function geminiCall(contents: GeminiContent[], opts: { json?: boolean; schema?: object; system?: string } = {}): Promise<{ text: string; model: string }> {
   const [key] = requireEnv("Gemini planner", "GEMINI_API_KEY");
-  const t0 = Date.now(); let last: unknown;
+  const t0 = Date.now(); let last: unknown; const tried: string[] = [];
   for (const model of GEMINI_MODELS) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (Date.now() - t0 > TOTAL_MS) throw formatGeminiError(last ?? new HttpError(504, "Gemini took too long to answer. Please try again."));
-      try {
-        const d = await upstream("Gemini", `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-          method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-          body: JSON.stringify({
-            ...(opts.system ? { systemInstruction: { parts: [{ text: opts.system }] } } : {}), contents,
-            generationConfig: { ...(opts.json || opts.schema ? { responseMimeType: "application/json" } : {}), ...(opts.schema ? { responseSchema: opts.schema } : {}), temperature: 0.4, maxOutputTokens: 8192 },
-          }),
-        }, PER_CALL_MS);
-        const text = (d?.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? "").join("");
-        if (!text) { last = new HttpError(502, "Gemini returned an empty answer."); break; }
-        return { text, model };
-      } catch (e) {
-        last = e; const st = upstreamStatus(e);
-        if (st === 400 || st === 401 || st === 403) throw formatGeminiError(e, st);
-        if (st === 429 || (st !== undefined && st >= 500) || st === undefined) { if (attempt === 0) { await sleep(600 + Math.floor(Math.random() * 300) + (st === 429 ? 600 : 0)); continue; } /* short backoff: ~0.6-0.9 s, ~1.2-1.5 s after a 429 */ }
-        break; // 404 / exhausted retries: next model
-      }
+    const left = TOTAL_MS - (Date.now() - t0); if (left < 1500) break; // not enough time for a useful attempt: answer now so the browser still gets a clean error
+    try {
+      const d = await upstream("Gemini", `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({
+          ...(opts.system ? { systemInstruction: { parts: [{ text: opts.system }] } } : {}), contents,
+          generationConfig: { ...(opts.json || opts.schema ? { responseMimeType: "application/json" } : {}), ...(opts.schema ? { responseSchema: opts.schema } : {}), temperature: 0.4, maxOutputTokens: MAX_OUTPUT_TOKENS },
+        }),
+      }, Math.min(PER_MODEL_MS, left));
+      const text = (d?.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? "").join("");
+      if (!text) { last = new HttpError(502, "Gemini returned an empty answer."); tried.push(`${model}:empty`); continue; }
+      console.info(`[tripzy] Gemini answered with ${model} in ${Date.now() - t0} ms${tried.length ? ` (skipped ${tried.join(", ")})` : ""}`);
+      return { text, model };
+    } catch (e) {
+      last = e; const st = upstreamStatus(e); tried.push(`${model}:${st ?? "timeout"}`);
+      if (st === 401 || st === 403) throw formatGeminiError(e, st); // a bad key fails every model the same way
+      // 503 / 429 / 404 / other 5xx / timeout / 400 for this model: go straight to the next one
     }
   }
-  throw formatGeminiError(last);
+  console.warn(`[tripzy] Gemini cascade exhausted (${tried.join(", ") || "no time left"}); the app will use its offline planner`);
+  throw formatGeminiError(last ?? new HttpError(504, "Gemini took too long to answer. Please try again."));
 }
 
 /** Minimal JSON-schema check (type / required / properties / items / enum) so a well-formed but wrong-shaped answer is rejected instead of rendered. */

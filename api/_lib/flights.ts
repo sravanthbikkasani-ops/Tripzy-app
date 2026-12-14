@@ -1,3 +1,4 @@
+import { cached } from "./quota.js";
 import { HttpError, providerInfo, requireEnv, upstream } from "./http.js";
 import { INDIA_CODES, toAirportCodes } from "./airports.js";
 import type { FlightOffer, FlightSearchRequest, FlightSearchResponse } from "../../src/shared/types/tripPlan";
@@ -8,7 +9,8 @@ const NOTE = "Live all-in fares from Google Flights via SerpApi (per-adult price
 /** "2026-12-20 06:05" (airport-local, India) -> ISO with +05:30. */
 const isoIST = (s: string) => `${s.trim().replace(" ", "T")}:00+05:30`;
 
-export async function searchFlights(req: FlightSearchRequest): Promise<FlightSearchResponse> {
+export const searchFlights = (req: FlightSearchRequest): Promise<FlightSearchResponse> => cached("flights", req, () => searchFlightsLive(req), { shouldCache: (r) => r.offers.length > 0 });
+async function searchFlightsLive(req: FlightSearchRequest): Promise<FlightSearchResponse> {
   const [key] = requireEnv("Flight provider (SerpApi)", "SERPAPI_KEY");
   const dep = toAirportCodes(req.from), arr = toAirportCodes(req.to);
   if (!dep || !arr) throw new HttpError(422, `We can't map "${!dep ? req.from : req.to}" to an airport yet. Enter a 3-letter airport code such as BLR.`);

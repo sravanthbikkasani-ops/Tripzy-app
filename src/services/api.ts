@@ -35,6 +35,8 @@ async function parse(res: Response): Promise<unknown> {
   try { return JSON.parse(text); } catch { return text; }
 }
 
+/** The server tries up to five Gemini models (about 5.5 s each, 23 s total), so give it 25 s before the browser gives up. */
+export const PLAN_TIMEOUT_MS = 25_000;
 async function request<T>(path: string, init: RequestInit & { json?: unknown; signal?: AbortSignal; timeoutMs?: number } = {}, provider = "Tripzy backend"): Promise<T> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), init.timeoutMs ?? TIMEOUT_MS);
@@ -70,9 +72,9 @@ const qs = (o: Record<string, string | number | undefined>) =>
 
 export const api = {
   /** Gemini — structured JSON itinerary */
-  plan: (body: PlanRequest, signal?: AbortSignal) => request<PlanResponse>("/api/plan", { method: "POST", json: body, signal, timeoutMs: 58_000 }, "Gemini planner"),
+  plan: (body: PlanRequest, signal?: AbortSignal) => request<PlanResponse>("/api/plan", { method: "POST", json: body, signal, timeoutMs: PLAN_TIMEOUT_MS }, "Gemini planner"),
   /** Gemini via the server (GEMINI_API_KEY never reaches the browser): free-form prompt in, text/JSON out. */
-  generate: (body: Omit<GenerateRequest, "task">, signal?: AbortSignal) => request<GenerateResponse>("/api/plan", { method: "POST", json: { task: "generate", ...body }, signal, timeoutMs: 58_000 }, "Gemini planner"),
+  generate: (body: Omit<GenerateRequest, "task">, signal?: AbortSignal) => request<GenerateResponse>("/api/plan", { method: "POST", json: { task: "generate", ...body }, signal, timeoutMs: PLAN_TIMEOUT_MS }, "Gemini planner"),
   /** Sarvam AI saaras:v4 speech-to-text */
   stt: (audio: Blob, language: SpeechLang, signal?: AbortSignal) => {
     const fd = new FormData();
@@ -93,6 +95,12 @@ export const api = {
   /** Geoapify + OpenStreetMap routing */
   routes: (body: RouteRequest, signal?: AbortSignal) => request<RouteResponse>("/api/routes", { method: "POST", json: body, signal }, "Geoapify routing"),
   paymentsOrder: (body: PaymentOrderRequest, signal?: AbortSignal) => request<PaymentOrderResponse>("/api/payments/order", { method: "POST", json: body, signal }, "Razorpay"),
+  /** Razorpay Test Mode checkout for a rebooking fare difference (same two endpoints, no extra serverless function). */
+  rebookingOrder: (body: { booking_code: string; fare_delta_inr: number; option_title: string }, signal?: AbortSignal) => request<PaymentOrderResponse & { test_mode: boolean }>("/api/payments/order", { method: "POST", json: { purpose: "rebooking", ...body }, signal }, "Razorpay"),
+  rebookingVerify: (body: { booking_code: string; order_id: string; razorpay_payment_id: string; razorpay_signature: string }, signal?: AbortSignal) => request<{ verified: boolean; message?: string; payment_id?: string; order_id?: string; amount_inr?: number; test_mode?: boolean }>("/api/payments/verify", { method: "POST", json: { purpose: "rebooking", ...body }, signal }, "Razorpay"),
+  /** Free 5-day forecast (Open-Meteo through our server, cached 2 h). */
+  disrupt: (body: Record<string, unknown>, signal?: AbortSignal) => request<{ summary: string; options: { title: string; detail: string; extra_inr: number; kind: string; estimate: true }[]; steps: string[]; source: "gemini" | "offline"; model?: string; disclaimer: string }>("/api/plan", { method: "POST", json: { mode: "disrupt", ...body }, signal, timeoutMs: PLAN_TIMEOUT_MS }, "Disruption assistant"),
+  weather: (lat: number, lng: number, signal?: AbortSignal) => request<{ days: { date: string; max_c: number; min_c: number; rain_pct: number; summary: string }[]; attribution: string }>(`/api/weather?lat=${lat.toFixed(4)}&lng=${lng.toFixed(4)}`, { signal }, "Weather"),
   paymentsVerify: (body: PaymentVerifyRequest, signal?: AbortSignal) => request<PaymentVerifyResponse>("/api/payments/verify", { method: "POST", json: body, signal }, "Razorpay"),
   /** Tripzy Direct partner onboarding: property details + 2:1 equirectangular room panoramas (multipart) */
   partnerSubmit: (meta: PartnerSubmissionMeta, files: File[], signal?: AbortSignal) => {

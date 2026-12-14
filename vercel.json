@@ -56,6 +56,10 @@
       "destination": "/api/trailer/render?action=media"
     },
     {
+      "source": "/api/weather",
+      "destination": "/api/routes?action=weather"
+    },
+    {
       "source": "/api/payments/order",
       "destination": "/api/payments?action=order"
     },

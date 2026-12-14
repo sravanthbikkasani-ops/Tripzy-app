@@ -1,3 +1,4 @@
+import { cached } from "./quota.js";
 import { HttpError, istIso, providerInfo, requireEnv, upstream } from "./http.js";
 import type { FareBreakdown, PnrStatus, TrainClassAvailability, TrainResult, TrainSearchResponse } from "../../src/shared/types/tripPlan";
 
@@ -34,7 +35,8 @@ function fareOf(a: any, label: string): FareBreakdown { // eslint-disable-line @
   return { base_fare: base, taxes, fees, total: total || base, cancellation_rules: [], provider: providerInfo("Indian Rail API", "live", `Per passenger, ${label}. Refund rules follow IRCTC norms and are confirmed by your concierge.`) };
 }
 
-export async function searchTrains(req: { from: string; to: string; date: string; adults?: number }): Promise<TrainSearchResponse> {
+export const searchTrains = (req: { from: string; to: string; date: string; adults?: number }): Promise<TrainSearchResponse> => cached("trains", req, () => searchTrainsLive(req), { shouldCache: (r) => r.trains.length > 0 });
+async function searchTrainsLive(req: { from: string; to: string; date: string; adults?: number }): Promise<TrainSearchResponse> {
   const [from, to] = [await stationCode(req.from), await stationCode(req.to)];
   const d = await rapid(`/api/v3/trainBetweenStations?fromStationCode=${from}&toStationCode=${to}&dateOfJourney=${req.date}`);
   const rows: any[] = Array.isArray(d?.data) ? d.data : []; // eslint-disable-line @typescript-eslint/no-explicit-any

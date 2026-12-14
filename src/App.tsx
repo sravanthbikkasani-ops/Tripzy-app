@@ -1,4 +1,11 @@
 // @ts-nocheck
+import DisruptionScreen from "./components/DisruptionScreen";
+import { UrgentQueue, DisruptionPanel, SchedulePanel, DueSoon, QueueTimes } from "./components/AdminDisruption";
+import { subscribeRealtime } from "./utils/realtime";
+import BufferCard from "./components/BufferCard";
+import WeatherStrip from "./components/WeatherStrip";
+import { buffersOf, fmtStamp, fmtTime as fmtBufTime, schedulePatch as schedPatch, SCHEDULE_COLS } from "./utils/buffers";
+import { DISRUPTION_COLS } from "./utils/disruption";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Plane, Train, Hotel, Car, Bus, Bell, Search, ChevronLeft, ChevronRight, Compass, Sparkles, Briefcase, User,
@@ -93,7 +100,7 @@ function normRow(r) {
 /* Admin session (Supabase Auth over REST). While signed in, every request carries the admin's access token instead of the public key. */
 const AUTH = { token: "" };
 const authHeaders = (extra = {}) => ({ apikey: SUPABASE_PUBLISHABLE_KEY, Authorization: `Bearer ${AUTH.token || SUPABASE_PUBLISHABLE_KEY}`, ...extra });
-const OPTIONAL_COLS = ["managed_segments", "approved_plan_summary", "verified_segments", "custom_pdfs", "local_transfers", "verified_amount"]; // mirrored inside itinerary_json, so a missing column never blocks a save
+const OPTIONAL_COLS = ["managed_segments", "approved_plan_summary", "verified_segments", "custom_pdfs", "local_transfers", "verified_amount", ...DISRUPTION_COLS, ...SCHEDULE_COLS]; // mirrored inside itinerary_json, so a missing column never blocks a save
 async function sb(method, query = "", body) {
   const send = (b) => fetchRetry(REST + query, { method, headers: authHeaders({ "Content-Type": "application/json", Prefer: "return=representation" }), body: b ? JSON.stringify(b) : undefined }, { tries: 3, base: 500, retryOn: [429, 502, 503, 504] });
   let r = await send(body);
@@ -658,7 +665,7 @@ function QrSvg({ value, size = 96 }) {
 }
 
 /* ---------- Master Journey Pass: sequential legs, compressed QR payload, trip-end rules ---------- */
-const LIVE_STATUSES = ["confirmed", "cab_assigned"];
+const LIVE_STATUSES = ["confirmed", "cab_assigned", "rebooked"];
 const isLiveBooking = (r) => !!r && LIVE_STATUSES.includes(r.status);
 function segmentsOf(j) {
   if (!j) return [];
@@ -677,10 +684,12 @@ function tripEnded(r) {
   if (segs.length && (j.progress?.done || []).filter((k) => segs.some((x) => x.k === k)).length >= segs.length) return true;
   return !!j.endISO && Date.now() > new Date(j.endISO).getTime() + 2 * 864e5;
 }
-function masterPayload(bcode, j) {
+function masterPayload(bcode, j, row) {
   const segs = segmentsOf(j); const done = (j?.progress?.done || []).filter((k) => segs.some((x) => x.k === k));
   const cut = (x, n) => String(x || "").replace(/[|"\\]/g, "").slice(0, n);
   const o = { v: 1, c: bcode, d: cut(j?.destination || j?.subtitle, 24), m: cut(j?.mode, 8), s: segs.map((x) => x.k[0]).join(""), k: done.length, t: Math.round(Number(j?.totalCost) || 0), b: cut(j?.boardingPoint, 32), h: cut(j?.stay?.name, 28), a: (j?.days || []).slice(0, 3).map((d) => cut(d.title, 22)) };
+  const rt = obj(obj(obj(row?.itinerary_json).disruption).replacement_ticket); const rt2 = obj(typeof row?.replacement_ticket === "string" ? (() => { try { return JSON.parse(row.replacement_ticket); } catch { return {}; } })() : row?.replacement_ticket);
+  const pnrNew = cut(rt2.pnr || rt.pnr, 12); if (row?.status === "rebooked" && pnrNew) { o.r = pnrNew; o.x = 1; }
   const len = (x) => new TextEncoder().encode(`TZ1|${bcode}|${JSON.stringify(x)}`).length;
   for (const key of ["a", "b", "h", "m"]) { if (len(o) <= 400) break; delete o[key]; }
   return `TZ1|${bcode}|${JSON.stringify(o)}`;
@@ -756,7 +765,7 @@ function PdfPreview({ doc, onClose }) {
   useEffect(() => {
     let alive = true; let obj = "";
     (async () => {
-      try { const r = await fetch(doc.url); const b = await r.blob(); obj = URL.createObjectURL(new Blob([b], { type: "application/pdf" })); if (alive) { setSrc(obj); setBlobbed(true); } }
+      try { const r = await fetch(doc.url); if (!r.ok) throw new Error("HTTP " + r.status); const b = await r.blob(); obj = URL.createObjectURL(new Blob([b], { type: "application/pdf" })); if (alive) { setSrc(obj); setBlobbed(true); } }
       catch { if (alive) { setSrc(doc.url); setBlobbed(false); } }
     })();
     return () => { alive = false; if (obj) URL.revokeObjectURL(obj); };
@@ -765,7 +774,7 @@ function PdfPreview({ doc, onClose }) {
     <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/70" onClick={onClose}>
       <div className="flex max-h-[94vh] w-full max-w-md flex-col rounded-t-3xl bg-white p-4" onClick={(e) => e.stopPropagation()}>
         <div className="mb-2 flex items-center justify-between gap-2"><div className="min-w-0 truncate text-base font-extrabold text-slate-900">{doc.name}</div>
-          <div className="flex shrink-0 items-center gap-2">{blobbed && <a href={src} download={`${doc.name.replace(/[^\w-]+/g, "_")}.pdf`} className="rounded-full border border-blue-700 px-3 py-1 text-xs font-bold text-blue-800">Save</a>}
+          <div className="flex shrink-0 items-center gap-2">{/^https?:\/\//i.test(String(doc.url || "")) && <a href={doc.url} target="_blank" rel="noreferrer" data-testid="pdf-open-tab" className="rounded-full border border-slate-400 px-3 py-1 text-xs font-bold text-slate-700">Open in new tab</a>}{blobbed && <a href={src} download={`${doc.name.replace(/[^\w-]+/g, "_")}.pdf`} className="rounded-full border border-blue-700 px-3 py-1 text-xs font-bold text-blue-800">Save</a>}
             <button type="button" onClick={onClose} aria-label="Close preview" className="rounded-full bg-slate-100 p-1.5 text-slate-700"><X size={18} /></button></div></div>
         <div className="relative h-[70vh] min-h-[320px] w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-100">
           <div className="absolute inset-0 flex items-center justify-center text-slate-500"><Loader2 className="animate-spin" /></div>
@@ -795,7 +804,7 @@ function MasterCard({ bcode, j, row, onScan, tracking, compact }) {
       <div className="relative h-0"><div className="mx-6 border-t-2 border-dashed border-white/40" /><span className="tz-notch absolute -left-3 -top-3 h-6 w-6 rounded-full" /><span className="tz-notch absolute -right-3 -top-3 h-6 w-6 rounded-full" /></div>
       <div className="p-4 pt-4">
         <div className={compact ? "flex items-center gap-3" : "flex flex-col items-center gap-3"}>
-          <div className="shrink-0 rounded-2xl p-2" style={{ background: "#ffffff" }}><QrSvg value={masterPayload(bcode, j)} size={compact ? 92 : 192} /></div>
+          <div className="shrink-0 rounded-2xl p-2" style={{ background: "#ffffff" }}><QrSvg value={masterPayload(bcode, j, row)} size={compact ? 92 : 192} /></div>
           {compact
             ? <div className="min-w-0 flex-1 text-sm"><div className="text-[11px] font-bold text-blue-200">{ended ? "ALL DONE" : "NEXT LEG"}</div><div className="truncate font-extrabold">{nextSeg ? nextSeg.label : "Every leg verified"}</div></div>
             : <p className="text-center text-[11px] text-blue-200">One QR for the whole trip. Show it at pickup, boarding, check-in and entry. Each scan checks off the next leg.</p>}
@@ -858,9 +867,11 @@ const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct
 const dlabel = (d) => `${d.getDate()} ${MON[d.getMonth()]}`;
 
 /* All Gemini calls go through POST /api/plan (GEMINI_API_KEY lives on the server, never in the browser). Real server errors keep their message and status. */
+let LAST_AI_MODEL = ""; /* which Gemini model produced the latest live answer (shown as a small tag) */
 async function gemini(contents, { json = false, purpose = "planner" } = {}) {
   try {
     const r = await api.generate({ purpose, contents, json });
+    LAST_AI_MODEL = r.model || LAST_AI_MODEL;
     return r.text;
   } catch (e) {
     if (isPending(e)) throw new HttpErr(e.message || "AI planner is not connected on the server", 501);
@@ -1916,7 +1927,7 @@ function ReadinessBriefing({ id, dest, start, end, nights, pax, modes, stops, no
       <div className="flex items-center justify-between gap-2"><div className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900"><Sparkles size={16} className="text-blue-700" />AI Trip Concierge &amp; Readiness Briefing</div>
         <button type="button" onClick={() => run(true)} disabled={busy} className="rounded-lg border border-blue-700 px-2 py-1 text-[11px] font-bold text-blue-800 disabled:opacity-50">{busy ? "Preparing…" : data ? "Refresh" : "Retry AI"}</button></div>
       <p className="text-xs text-slate-600">Tailored to {String(dest).split(",")[0]}, your dates and {(modes || []).join(" + ") || "your transport"}.</p>
-      <p data-testid="brief-source" className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${data?.ai ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900"}`}>{data?.ai ? "Live AI briefing (Gemini)" : "Standard checklist · offline fallback, not AI-tailored"}</p>
+      <p data-testid="brief-source" className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${data?.ai ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900"}`}>{data?.ai ? `Live AI briefing (Gemini${LAST_AI_MODEL ? " · " + LAST_AI_MODEL : ""})` : "Standard checklist · offline fallback, not AI-tailored"}</p>
       {busy && !data && <p className="text-xs font-semibold text-blue-800">Your concierge is preparing the AI briefing… showing the standard one meanwhile.</p>}
       {err && <p className="rounded-lg bg-amber-100 px-3 py-2 text-xs font-semibold text-amber-900">The AI concierge couldn't tailor this briefing: {err}. Showing the standard briefing for your trip instead.</p>}
       <Sec k="carry" title={<>What to carry · {done}/{view.carry.length} packed</>}>
@@ -2229,6 +2240,7 @@ function TripzyInner() {
     const rules = [
       `TRANSPORT SELECTION by distance${km ? ` (route is about ${km} km by road)` : ""}: ${band} Always give realistic INR fares for the chosen mode.`,
       "TRAVEL-AGENT QUALITY: cluster nearby attractions on the same day and order stops geographically; put a realistic travel time in each stop's \"walk\" (for example \"15 min by auto\"); respect opening hours (most sights 9 AM to 6 PM) and meal breaks (lunch 12:30-2:30 PM); 3 to 5 stops per day; give every outdoor stop a short indoor \"planB\"; add \"tips\" with the weather for the travel month, a tailored packing checklist (type packing, with items), and local safety, scam and etiquette notes.",
+      "GROUNDING: name only real, well-known places, markets, dishes and eateries that exist in that city; if unsure whether a specific eatery exists, name the dish and the neighbourhood instead. Give concrete picks (a named dish, a named lane, a named viewpoint), never \"explore local cuisine\". Never place two meals in one meal window, never return to a neighbourhood you already left that day, and never schedule a temple, fort or museum outside its usual hours.",
       "BUDGET OPTIMIZATION: keep transport + stay + food/activities + the 3% service fee within the budget, split realistically (roughly 30-40% intercity transport, 25-35% stay, 20-30% food and local activities, the rest buffer).",
       student ? "STUDENT TRIP (tight college budget): stays must be budget hostels, backpacker dorms, university guest houses or affordable homestays, never hotels above a standard student range. Transport must be Sleeper / 3AC trains, state-transport or economy sleeper buses (descriptive names only) or shared cabs, and avoid flights unless the distance is massive and the fare matches the train cost. Activities and food: affordable street food, local eateries, free or low-cost sightseeing (nature trails, monuments, beaches, student discounts); no fine dining or tourist traps. Tailor the plan for a young, active group." : "",
       bnum ? `STRICT total budget ₹${bnum} (the traveler's hard limit): the sum of ALL costs (doorstep transfer + intercity transport + stay + activities + 3% Tripzy service fee) MUST stay within ₹${bnum}. Every transportOptions[].totalFare must be at most ₹${maxTr} (fare for ALL ${pax} traveler${pax > 1 ? "s" : ""}, ${isOneWay ? "one-way" : "round trip"}).${noStay ? "" : ` Hotels are priced separately.`} Never offer a transport mode that cannot fit.` : "",
@@ -3315,11 +3327,12 @@ Return ONLY valid JSON matching this exact schema:
     const retTransitText = booking?.return_transit_details || "";
     const retCabText = booking?.return_cab_details || "";
 
+    const buf = buffersOf(booking);
     const passes = [
       {
         k: "Outbound Doorstep Pickup",
-        t: `Pickup: ${booking?.pickup_location || pickup}`,
-        d: cabText || `Transfer to ${liveBoarding} · Auto / Cab details & OTP unlock 2 hrs before pickup`,
+        t: `Pickup${buf?.departureCabPickup ? " " + fmtStamp(buf.departureCabPickup) : ""}: ${booking?.pickup_location || pickup}`,
+        d: (buf?.cabDispatch ? `Cab dispatched at ${fmtBufTime(buf.cabDispatch)} (T − 15m) · ops alert ${fmtBufTime(buf.adminAlert)} (T − 2h). ` : "") + (cabText || `Transfer to ${liveBoarding} · Auto / Cab details & OTP unlock 2 hrs before pickup`),
         ok: !!cabText || st === "cab_assigned",
         qr: `TRIPZY|${bcode}|OUTBOUND_CAB|${cabText || livePinQuery}`,
         pdf: booking?.cab_pdf_url || "",
@@ -3335,6 +3348,7 @@ Return ONLY valid JSON matching this exact schema:
         pdf: booking?.transit_pdf_url || "",
       });
     }
+    if (buf?.arrivalCabPickup) passes.push({ k: "Arrival Cab Pickup", t: `At the station ${fmtStamp(buf.arrivalCabPickup)}`, d: "Your driver meets you 15 min after the service arrives (deboarding buffer)", ok: confirmed, qr: `TRIPZY|${bcode}|ARRIVAL_CAB|${new Date(buf.arrivalCabPickup).toISOString()}`, pdf: "" });
     if (act.kind === "stay" || (!act.noStay && act.breakdown?.some((b) => /stay|hotel/i.test(b.label) && b.amount > 0))) {
       passes.push({
         k: "Stay Voucher",
@@ -3405,7 +3419,7 @@ Return ONLY valid JSON matching this exact schema:
               <div className="text-3xl font-extrabold text-slate-900">{vAmt ? inr(vAmt) : "Awaiting amount"}</div>
               <p className="text-xs text-slate-600">Confirmed by Tripzy{act.totalCost ? ` · estimate was ~${inr(act.totalCost)}` : ""}.</p>
               <Primary cls="mt-2" onClick={() => go("payment")}>Pay Verified Fare via UPI</Primary></div>)}
-          <MasterCard bcode={bcode} j={act} row={booking} tracking={tracking} onScan={() => openScanner(code)} />
+          <MasterCard bcode={bcode} j={act} row={booking} tracking={tracking} onScan={() => openScanner(code)} /><BufferCard row={booking} /><WeatherStrip place={String(act.destination || booking?.destination || "")} geocode={geoCode} />
           <VaultDrawer docs={[...vaultOf(booking), ...customPdfs.filter((c) => !c.code || c.code === bcode)]} open={vaultOpen} setOpen={setVaultOpen} onOpen={setPdfDoc} onUpload={uploadPdf} />
           <ReadinessBriefing id={bcode} dest={act.subtitle || act.destination || booking?.destination || dest} start={act.startISO ? new Date(act.startISO) : ci} end={act.endISO ? new Date(act.endISO) : co} nights={act.nights || nights} pax={act.travelers || booking?.travelers_count || adults} modes={briefModes(act)} stops={briefStops(act)} />
           {arr(booking?.managed_segments).length > 0 && (<><div className="pt-1 font-extrabold text-slate-900">Your trip, step by step</div><SegmentList segs={booking.managed_segments} onOpen={setPdfDoc} startISO={act.startISO} /></>)}
@@ -3450,35 +3464,16 @@ Return ONLY valid JSON matching this exact schema:
     const sel = Math.min(bkSel, opts.length - 1);
     const headline = note.split("\n").filter((l) => !/^\s*(option|alt|[-•*])/i.test(l)).join(" ").trim() || "Your trip was disrupted. Tripzy Support has backup options ready.";
     const steps = bk.steps?.length ? bk.steps : (act.journey || []).slice(0, 4).map((j, i) => `${j.t}: ${i === 1 ? "rescheduled to match your backup" : "kept in sync"}`);
-    const confirmBackup = async (o) => {
-      const text = `Hi Tripzy Support! I confirm the backup option for booking ${bcode}: ${o.title}${o.detail ? " (" + o.detail + ")" : ""}.`;
-      window.open?.(`https://wa.me/${CONCIERGE_WHATSAPP}?text=${encodeURIComponent(text)}`, "_blank");
-      const patch = { status: "confirmed", live_update_note: `Backup option confirmed: ${o.title}. ${o.detail || ""}`.trim(), itinerary_json: { ...act, backupConfirmed: o } };
-      try { if (code) await dbPatch(code, patch); sync(); setBooking((b) => ({ ...(b || {}), ...patch })); setMsg("Backup confirmed. Tripzy Support has been notified."); }
-      catch (e) { setMsg("Couldn't update your booking: " + e.message); }
-    };
-    const done = act.backupConfirmed;
     return (
-      <div className="pb-8">
-        <div className="flex items-center justify-between px-4 py-3"><LogoSvg /><span className="text-xs font-bold text-slate-700">{act.title} · {bcode}</span></div>
-        <div className="space-y-3 px-4">
-          <div className={`rounded-2xl p-3 ${st === "delayed" ? "bg-red-600 text-white" : "border border-amber-400 bg-amber-100 text-amber-950"}`}><div className="flex gap-2"><AlertTriangle size={20} className="shrink-0" /><div><div className="text-sm font-extrabold">Disruption rescue</div><p className="text-sm">{headline}</p></div></div><p className="mt-1 pl-7 text-xs">No action needed right now. Nothing is lost.</p></div>
-          {done && <div className="rounded-2xl border border-emerald-600 bg-emerald-50 p-3 text-sm font-bold text-emerald-900">Backup confirmed: {done.title}</div>}
-          <div className="text-xs font-bold text-slate-600">BACKUP OPTIONS FROM TRIPZY SUPPORT</div>
-          {opts.map((o, i) => (
-            <button key={i} onClick={() => setBkSel(i)} className={`block w-full rounded-2xl border-2 bg-white p-3 text-left ${sel === i ? "border-blue-700" : "border-slate-200"}`}>
-              {i === 0 && <div className="text-xs font-bold text-blue-800">Recommended by Tripzy AI · Best match</div>}
-              <div className="flex items-center gap-3"><IconBadge text={`${o.title} ${o.detail || ""} ${act.mode || ""}`} size={40} /><div className="min-w-0 flex-1"><div className="font-extrabold text-slate-900">{o.title}</div><div className="text-xs text-slate-600">{o.detail}</div></div>
-                <div className="text-right"><div className={`font-extrabold ${o.extra ? "text-amber-800" : "text-emerald-700"}`}>{o.extra ? "+" + inr(o.extra) : "₹0"}</div><div className="text-[10px] text-slate-500">Fare difference</div></div></div>
-            </button>))}
-          {bk.itinerary?.length > 0 && <div className={`${card} p-3`}><div className="mb-1 text-xs font-bold text-slate-600">LIVE BACKUP ITINERARY</div>{bk.itinerary.map((x, i) => (<div key={i} className="flex gap-3 py-1.5 text-sm text-slate-900"><span className="w-20 shrink-0 text-xs font-bold text-blue-700">{x.time}</span><span>{x.title}{x.note ? ` · ${x.note}` : ""}</span></div>))}</div>}
-          <div className="rounded-xl bg-slate-100 p-3 text-xs text-slate-800"><div className="mb-1 font-bold">REST OF YOUR TRIP · SYNCED</div>{steps.map((t) => (<div key={t} className="flex items-center gap-1.5 py-0.5"><Check size={13} className="text-emerald-700" />{t}</div>))}</div>
-          <Primary onClick={() => confirmBackup(opts[sel])}>Confirm Backup Option</Primary>
-          <Outline onClick={async () => { const p = { live_update_note: "Full refund requested. It will return via UPI or your original source." }; try { if (code) await dbPatch(code, p); sync(); setBooking((b) => ({ ...(b || {}), ...p })); setMsg("Refund requested with Tripzy Support."); } catch (e) { setMsg("Couldn't update your booking: " + e.message); } }}>Claim Full Refund (via UPI or Original Source)</Outline>
-          <Err />
-          <a target="_blank" rel="noreferrer" href={`https://wa.me/${CONCIERGE_WHATSAPP}?text=${encodeURIComponent("Hi Tripzy, I need help with my disrupted trip. Booking " + bcode)}`} className={`${card} flex items-center gap-3 p-3`}><span className="rounded-full bg-emerald-700 p-2 text-white"><MessageCircle size={18} /></span><div className="flex-1"><div className="font-bold text-slate-900">Chat on WhatsApp for Help</div><div className="text-xs text-slate-500">Talk to a Tripzy trip expert</div></div><ChevronRight size={18} className="text-slate-500" /></a>
-        </div>
-      </div>
+      <DisruptionScreen
+        booking={booking} code={bcode} trip={act} headline={headline} options={opts} steps={steps} backupItinerary={bk.itinerary} whatsapp={CONCIERGE_WHATSAPP}
+        supabaseUrl={SUPABASE_URL} supabaseKey={SUPABASE_PUBLISHABLE_KEY}
+        ui={{ Primary, Outline, IconBadge, LogoSvg, QrSvg, card, inr }}
+        save={async (patch) => { if (!code) throw new Error("Open your booking first."); const r = await dbPatch(code, patch); sync(); return r; }}
+        merge={(row) => setBooking((b) => normRow({ ...(b || {}), ...row }))}
+        refetch={async () => { if (!code) return; const d = await dbGet(code); if (d) setBooking((b) => ({ ...(b || {}), ...d })); }}
+        suggest={(rq) => api.disrupt(rq).catch(() => null)} geocode={geoCode} qrValue={masterPayload(bcode, act, booking)} notify={setMsg}
+      />
     );
   };
 
@@ -3621,7 +3616,7 @@ Return ONLY valid JSON matching this exact schema:
             </div>
             <div className="font-extrabold text-slate-900">Your trip, step by step</div>
             {arr(sel.managed_segments).length ? <SegmentList segs={sel.managed_segments} onOpen={setPdfDoc} startISO={sj.startISO} /> : <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-700">Tripzy is preparing your step-by-step plan. It appears here as soon as each booking is confirmed.</p>}
-            <MasterCard compact bcode={sel.booking_code} j={sj} row={sel} tracking={isLiveBooking(sel) && !tripEnded(sel)} onScan={() => openScanner(sel.booking_code)} />
+            <MasterCard compact bcode={sel.booking_code} j={sj} row={sel} tracking={isLiveBooking(sel) && !tripEnded(sel)} onScan={() => openScanner(sel.booking_code)} /><BufferCard compact row={sel} />
             <VaultDrawer title="PDF Vault" docs={[...vaultOf(sel), ...customPdfs.filter((c) => !c.code || c.code === sel.booking_code)]} open={vaultOpen} setOpen={setVaultOpen} onOpen={setPdfDoc} onUpload={(f) => uploadPdfFor(f, sel.booking_code)} />
             <ReadinessBriefing id={sel.booking_code} dest={sj.subtitle || sj.destination || sel.destination || dest} start={sj.startISO ? new Date(sj.startISO) : ci} end={sj.endISO ? new Date(sj.endISO) : co} nights={sj.nights || nights} pax={sj.travelers || sel.travelers_count || adults} modes={briefModes(sj)} stops={briefStops(sj)} />
             <Outline onClick={() => go("trip")}>Open full trip details</Outline>
@@ -3858,8 +3853,8 @@ function AdminSignIn({ onClose, onSuccess }) {
     </div>
   );
 }
-const ADMIN_STATUSES = ["verifying_availability", "awaiting_payment", "payment_verifying", "confirmed", "cab_assigned", "delayed", "completed", "cancelled"];
-const FILTER_STATUSES = ["all", "verifying_availability", "awaiting_payment", "payment_verifying", "confirmed", "cab_assigned", "delayed", "completed", "cancelled"];
+const ADMIN_STATUSES = ["verifying_availability", "awaiting_payment", "payment_verifying", "confirmed", "cab_assigned", "delayed", "completed", "cancelled", "rebooking_requested", "rebooked", "refund_requested", "refund_approved", "refund_rejected"];
+const FILTER_STATUSES = ["all", ...ADMIN_STATUSES];
 const prettySt = (x) => String(x || "").replace(/_/g, " ");
 function manifestText(row) {
   const ij = row.itinerary_json; const P = arr(ij.passengers); const L = [`PASSENGERS · ${row.booking_code} · ${row.destination || ""} · ${row.dates || ""}`];
@@ -3868,13 +3863,14 @@ function manifestText(row) {
   L.push(`Lead phone: ${P[0]?.phone || row.phone || "-"}`, `Lead email: ${P[0]?.email || obj(ij.contact).email || "-"}`);
   return L.join("\n");
 }
-function Operator({ row, onBack, onSaved, openPdf, onExpired }) {
+function Operator({ row, liveRow, onBack, onSaved, openPdf, onExpired }) {
   const ij = row.itinerary_json; const code = row.booking_code;
   const generated = !row.managed_segments.length;
   const [segs, setSegs] = useState(() => (row.managed_segments.length ? bookableSegs(row.managed_segments) : buildSegments(code, ij)));
   const [status, setStatus] = useState(row.status || "verifying_availability"); const [note, setNote] = useState(row.live_update_note || ""); const [fare, setFare] = useState(() => { const v = verifiedOf(row); return v == null ? "" : String(v); });
   const [busy, setBusy] = useState(false); const [msg, setMsg] = useState(""); const [bad, setBad] = useState(false); const [upId, setUpId] = useState(""); const [copied, setCopied] = useState("");
   const P = arr(ij.passengers); const said = (m, isBad) => { setMsg(m); setBad(!!isBad); };
+  useEffect(() => { if (liveRow?.status) setStatus(liveRow.status); }, [liveRow?.status]); /* a status that changed live (traveler request, other admin) shows here at once */
   const upd = (id, patch) => setSegs((l) => l.map((x) => (x.id === id ? { ...x, ...patch } : x)));
   const summaryNow = row.approved_plan_summary || planSummary(code, ij, generated ? segs : buildSegments(code, ij), { destination: row.destination, dates: row.dates, travelers: row.travelers_count, pickup: row.pickup_location, boarding: row.boarding_point, returnBoarding: row.return_boarding_point, notes: ij.userNotes });
   const save = async (segOverride) => {
@@ -3901,6 +3897,8 @@ function Operator({ row, onBack, onSaved, openPdf, onExpired }) {
     <div className="pb-4">
       <Bar title={code} sub={`${row.traveler_name || "Traveler"} · ${row.destination || ""}`} onBack={onBack} />
       <div className="space-y-3 px-4">
+        <DisruptionPanel row={liveRow || row} save={(patch) => adminPatch(code, patch)} upload={uploadVaultPdf} onSaved={(r) => { setStatus(r.status); onSaved(r); }} />
+        <SchedulePanel row={liveRow || row} save={(patch) => adminPatch(code, patch)} onSaved={(r) => onSaved(r)} />
         <div className={`${card} p-3 text-sm text-slate-800`}>
           <div className="flex items-center justify-between"><b className="text-slate-900">{ij.title || row.destination}</b><span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-900">{prettySt(row.status)}</span></div>
           <div className="mt-1 text-xs text-slate-600">{row.dates} · {row.travelers_count} traveler(s) · budget ₹{row.budget || "-"}</div>
@@ -3960,7 +3958,7 @@ function Operator({ row, onBack, onSaved, openPdf, onExpired }) {
     </div>
   );
 }
-const NEEDS_ACTION = ["verifying_availability", "payment_verifying", "delayed"];
+const NEEDS_ACTION = ["verifying_availability", "payment_verifying", "delayed", "rebooking_requested", "refund_requested"];
 function AdminDesk({ admin, onSignOut, openPdf }) {
   const [rows, setRows] = useState(null); const [err, setErr] = useState(""); const [q, setQ] = useState(""); const [fs, setFs] = useState("all"); const [sel, setSel] = useState(null);
   const load = useCallback(async () => {
@@ -3968,6 +3966,14 @@ function AdminDesk({ admin, onSignOut, openPdf }) {
     catch (e) { if (/JWT|PGRST30|expired/i.test(e.message)) { onSignOut("Session expired. Please sign in again."); return; } setErr("Couldn't load bookings: " + String(e.message).slice(0, 140)); setRows((r) => r || []); }
   }, [onSignOut]);
   useEffect(() => { load(); }, [load]);
+  /* Supabase Realtime: new rebooking requests and refund claims appear in Urgent Rebookings the moment the traveler sends them */
+  const [rt, setRt] = useState("connecting"); const [nowTick, setNowTick] = useState(Date.now());
+  useEffect(() => { const id = setInterval(() => setNowTick(Date.now()), 30000); return () => clearInterval(id); }, []);
+  useEffect(() => {
+    const sub = subscribeRealtime({ url: SUPABASE_URL, key: SUPABASE_PUBLISHABLE_KEY, getToken: () => AUTH.token, channel: "admin-desk", table: "trip_bookings", event: "*", onState: setRt,
+      onChange: (c) => { const rec = c.record; if (!rec || !rec.booking_code) return; setRows((l) => { const cur = arr(l); const i = cur.findIndex((x) => x.booking_code === rec.booking_code); if (i < 0) return c.type === "DELETE" ? cur : [normRow(rec), ...cur]; const next = cur.slice(); next[i] = normRow({ ...cur[i], ...rec }); return next; }); } });
+    return () => sub.close();
+  }, []);
   useEffect(() => { if (sel) return undefined; const id = setInterval(load, 10000); return () => clearInterval(id); }, [load, sel]);
   const needle = q.trim().toLowerCase(); const all = arr(rows);
   const list = all.filter((r) => (fs === "all" || r.status === fs) && (!needle || [r.booking_code, r.traveler_name].some((v) => String(v || "").toLowerCase().includes(needle))));
@@ -3982,6 +3988,8 @@ function AdminDesk({ admin, onSignOut, openPdf }) {
         <section aria-label="Booking queue" className={`${sel ? "hidden lg:block" : ""} space-y-3 px-4 lg:col-span-4 lg:px-0`}>
           <div className="flex gap-2"><input aria-label="Search bookings" className={inp + " !mt-0"} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search booking code or traveler name" /><button type="button" onClick={load} aria-label="Refresh" className="shrink-0 rounded-xl border border-slate-300 px-3 text-slate-700"><RefreshCw size={16} /></button></div>
           <select aria-label="Filter by status" value={fs} onChange={(e) => setFs(e.target.value)} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900">{FILTER_STATUSES.map((t) => <option key={t} value={t}>{t === "all" ? "All statuses" : prettySt(t)}</option>)}</select>
+          <UrgentQueue rows={all} live={rt} onOpen={(r) => setSel(r)} />
+          <DueSoon rows={all} now={nowTick} onOpen={(r) => setSel(r)} />
           {err && <p className="text-sm font-bold text-red-700">{err}</p>}
           {rows === null && <p className="py-8 text-center text-sm text-slate-600"><Loader2 className="mx-auto animate-spin" /></p>}
           {rows !== null && !list.length && !err && <p className="py-8 text-center text-sm text-slate-600">No bookings match.</p>}
@@ -3990,13 +3998,14 @@ function AdminDesk({ admin, onSignOut, openPdf }) {
               <button key={r.booking_code} type="button" onClick={() => setSel(r)} className={`${card} block w-full p-3 text-left ${sel && sel.booking_code === r.booking_code ? "ring-2 ring-blue-600" : ""}`}>
                 <div className="flex justify-between gap-2"><b className="truncate text-slate-900">{r.traveler_name || "Traveler"}</b><span className="shrink-0 font-bold text-blue-700">{r.booking_code}</span></div>
                 <div className="text-sm text-slate-600">{r.destination || "-"} · {r.dates || "-"} · {r.travelers_count || 1} traveler(s)</div>
+                <QueueTimes row={r} now={nowTick} />
                 <div className="mt-1 flex items-center justify-between"><span className={`rounded-full px-2 py-0.5 text-xs font-bold ${NEEDS_ACTION.includes(r.status) ? "bg-amber-100 text-amber-900" : ["confirmed", "cab_assigned", "completed"].includes(r.status) ? "bg-emerald-100 text-emerald-900" : r.status === "cancelled" ? "bg-red-100 text-red-800" : "bg-blue-100 text-blue-900"}`}>{prettySt(r.status)}</span><span className="text-[11px] text-slate-500">{r.created_at ? new Date(r.created_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""}</span></div>
               </button>))}
           </div>
         </section>
         <section aria-label="Operator workspace" className={`${sel ? "" : "hidden lg:block"} lg:col-span-8`}>
           {sel
-            ? <Operator key={sel.booking_code} row={sel} onBack={() => { setSel(null); load(); }} onSaved={(r) => { setRows((l) => arr(l).map((x) => (x.booking_code === r.booking_code ? r : x))); setSel(r); }} openPdf={openPdf} onExpired={() => onSignOut("Session expired. Please sign in again.")} />
+            ? <Operator key={sel.booking_code} row={sel} liveRow={all.find((x) => x.booking_code === sel.booking_code)} onBack={() => { setSel(null); load(); }} onSaved={(r) => { setRows((l) => arr(l).map((x) => (x.booking_code === r.booking_code ? r : x))); setSel(r); }} openPdf={openPdf} onExpired={() => onSignOut("Session expired. Please sign in again.")} />
             : <div className={`${card} flex min-h-[320px] flex-col items-center justify-center gap-2 p-8 text-center`}><Briefcase className="text-slate-400" /><div className="font-extrabold text-slate-900">Select a booking</div><p className="max-w-xs text-sm text-slate-600">Pick a booking from the queue to see its plan, passengers and segments here.</p></div>}
         </section>
       </div>

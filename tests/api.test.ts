@@ -21,7 +21,7 @@ import * as partner from "../api/partner/properties";
 import * as trailer from "../api/trailer/render";
 import { serverTotals } from "../api/_lib/totals";
 
-const KEYS = ["GEMINI_API_KEY", "SARVAM_API_KEY", "GEOAPIFY_API_KEY", "HOTELBEDS_API_KEY", "HOTELBEDS_SECRET", "SERPAPI_KEY", "RAPIDAPI_IRCTC_KEY", "RAPIDAPI_IRCTC_HOST", "RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "VITE_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"];
+const KEYS = ["GEMINI_API_KEY", "SARVAM_API_KEY", "GEOAPIFY_API_KEY", "HOTELBEDS_API_KEY", "HOTELBEDS_SECRET", "SERPAPI_KEY", "RAPIDAPI_IRCTC_KEY", "RAPIDAPI_IRCTC_HOST", "RAZORPAY_KEY_ID", "RAZORPAY_ALLOW_LIVE_REBOOKING", "RAZORPAY_KEY_SECRET", "VITE_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"];
 const saved: Record<string, string | undefined> = {};
 beforeEach(() => { geminiCache.clear(); ttsClear(); mediaClear(); }); /* upstream caches are per-process: start each test cold */
 beforeEach(() => KEYS.forEach((k) => { saved[k] = process.env[k]; delete process.env[k]; }));
@@ -187,6 +187,30 @@ describe("payments (Razorpay)", () => {
   });
   it("verify: forged signature -> verified:false (never a booking ref)", async () => { const r = await j(await pver.POST(post("/api/payments/verify", { order_id: "order_123", razorpay_payment_id: "pay_1", razorpay_signature: "0".repeat(64), plan_id: "plan_abc" }))); expect(r.body.verified).toBe(false); expect(r.body.booking_reference).toBeUndefined(); });
   it("verify: valid signature but order made for another plan -> verified:false", async () => { mockFetch([[/orders/, () => R({ receipt: "tz_other_plan" })]]); const r = await j(await pver.POST(post("/api/payments/verify", { order_id: "order_123", razorpay_payment_id: "pay_1", razorpay_signature: sig("order_123", "pay_1"), plan_id: "plan_abc" }))); expect(r.body.verified).toBe(false); });
+  describe("rebooking fare difference (Disruption page, Test Mode only)", () => {
+    const rb = (extra: object = {}) => post("/api/payments/order", { purpose: "rebooking", booking_code: "TZ-48213", fare_delta_inr: 850, option_title: "Evening departure", ...extra });
+    it("creates a Test Mode order for exactly the fare difference, tagged to the booking", async () => {
+      const calls = mockFetch([[/razorpay\.com\/v1\/orders/, () => R({ id: "order_rb1", receipt: "x" })]]); const r = await j(await pord.POST(rb()));
+      expect(r.status).toBe(200); expect(r.body).toMatchObject({ order_id: "order_rb1", amount_paise: 85000, currency: "INR", test_mode: true }); const sent = JSON.parse(calls[0].init!.body as string);
+      expect(sent.amount).toBe(85000); expect(sent.receipt).toMatch(/^rb_TZ48213_/); expect(sent.receipt.length).toBeLessThanOrEqual(40); expect(sent.notes).toMatchObject({ purpose: "rebooking", booking_code: "TZ-48213" });
+    });
+    it("refuses a LIVE key unless explicitly allowed; rejects bad amounts and codes", async () => {
+      process.env.RAZORPAY_KEY_ID = "rzp_live_X"; const c = mockFetch([[/orders/, () => R({ id: "o" })]]); expect((await pord.POST(rb())).status).toBe(422); expect(c.length).toBe(0);
+      process.env.RAZORPAY_ALLOW_LIVE_REBOOKING = "1"; expect((await pord.POST(rb())).status).toBe(200); delete process.env.RAZORPAY_ALLOW_LIVE_REBOOKING; process.env.RAZORPAY_KEY_ID = "rzp_test_ID";
+      expect((await pord.POST(rb({ fare_delta_inr: 0 }))).status).toBe(400); expect((await pord.POST(rb({ fare_delta_inr: 50001 }))).status).toBe(400); expect((await pord.POST(rb({ booking_code: "../x;" }))).status).toBe(400);
+    });
+    const rsig = (o: string, p: string) => createHmac("sha256", "rzp_secret").update(`${o}|${p}`).digest("hex");
+    const vb = (o = "order_rb1", p = "pay_RB1", code = "TZ-48213") => post("/api/payments/verify", { purpose: "rebooking", booking_code: code, order_id: o, razorpay_payment_id: p, razorpay_signature: rsig(o, p) });
+    it("verify: signature + this booking's receipt + captured payment -> verified", async () => {
+      mockFetch([[/orders\/order_rb1/, () => R({ id: "order_rb1", receipt: "rb_TZ48213_abc", status: "paid", amount: 85000, amount_paid: 85000, notes: { purpose: "rebooking" } })]]);
+      expect((await j(await pver.POST(vb()))).body).toMatchObject({ verified: true, payment_id: "pay_RB1", amount_inr: 850, test_mode: true });
+    });
+    it("verify: another booking's order, an unpaid order or a forged signature -> verified:false", async () => {
+      mockFetch([[/orders\/order_rb1/, () => R({ receipt: "rb_TZ48213_abc", status: "paid", amount: 85000, amount_paid: 85000, notes: { purpose: "rebooking" } })]]); expect((await j(await pver.POST(vb("order_rb1", "pay_RB1", "TZ-99999")))).body.verified).toBe(false);
+      mockFetch([[/orders\/order_rb1/, () => R({ receipt: "rb_TZ48213_abc", status: "created", amount: 85000, amount_paid: 0, notes: { purpose: "rebooking" } })]]); expect((await j(await pver.POST(vb()))).body.verified).toBe(false);
+      expect((await j(await pver.POST(post("/api/payments/verify", { purpose: "rebooking", booking_code: "TZ-48213", order_id: "order_rb1", razorpay_payment_id: "pay_RB1", razorpay_signature: "0".repeat(64) })))).body.verified).toBe(false);
+    });
+  });
 });
 
 describe("speech (Sarvam)", () => {

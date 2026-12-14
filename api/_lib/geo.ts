@@ -1,9 +1,11 @@
 import { HttpError, requireEnv, upstream, providerInfo } from "./http.js";
+import { cached } from "./quota.js";
 import type { LatLng, RouteGeometry } from "../../src/shared/types/tripPlan";
 
 const GEO = "https://api.geoapify.com/v1";
 
-export async function geocode(place: string): Promise<{ label: string; coords: LatLng }> {
+export const geocode = (place: string): Promise<{ label: string; coords: LatLng }> => cached("geocode", { place }, () => geocodeLive(place));
+async function geocodeLive(place: string): Promise<{ label: string; coords: LatLng }> {
   const [key] = requireEnv("Geoapify routing", "GEOAPIFY_API_KEY");
   const d = await upstream("Geoapify", `${GEO}/geocode/search?text=${encodeURIComponent(place)}&filter=countrycode:in&limit=1&format=json&apiKey=${key}`, {}, 10_000);
   const r = d?.results?.[0];
@@ -14,7 +16,8 @@ export async function geocode(place: string): Promise<{ label: string; coords: L
 const MODE: Record<string, string> = { drive: "drive", auto: "drive", walk: "walk", transit: "transit" };
 
 /** Exact road distance / time / polyline from Geoapify (OpenStreetMap data). */
-export async function route(from: LatLng, to: LatLng, mode: string): Promise<RouteGeometry> {
+export const route = (from: LatLng, to: LatLng, mode: string): Promise<RouteGeometry> => cached("route", { from, to, mode }, () => routeLive(from, to, mode));
+async function routeLive(from: LatLng, to: LatLng, mode: string): Promise<RouteGeometry> {
   const [key] = requireEnv("Geoapify routing", "GEOAPIFY_API_KEY");
   const m = MODE[mode] ?? "drive";
   const d = await upstream("Geoapify", `${GEO}/routing?waypoints=${from.lat},${from.lng}|${to.lat},${to.lng}&mode=${m}&apiKey=${key}`, {}, 15_000);

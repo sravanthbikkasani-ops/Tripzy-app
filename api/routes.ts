@@ -1,5 +1,6 @@
 import { HttpError, handle, json, readJson } from "./_lib/http.js";
 import { geocode, geoProvider, route } from "./_lib/geo.js";
+import { forecast } from "./_lib/weather.js";
 import type { LatLng, RouteResponse } from "../src/shared/types/tripPlan";
 
 const MODES = ["drive", "walk", "transit", "auto"];
@@ -17,4 +18,11 @@ export const POST = handle(async (req) => {
   const [from, to] = await Promise.all([point(b.from, "from"), point(b.to, "to")]);
   const r = await route(from.coords, to.coords, mode);
   return json({ route: r, from, to, provider: geoProvider() } satisfies RouteResponse);
+});
+
+/** GET /api/weather?lat=..&lng=.. (rewritten to /api/routes?action=weather: same serverless function, no new one) — free 5-day forecast, cached 2 h. */
+export const GET = handle(async (req) => {
+  const u = new URL(req.url); const lat = Number(u.searchParams.get("lat")), lng = Number(u.searchParams.get("lng"));
+  if (u.searchParams.get("action") !== "weather" || !u.searchParams.has("lat") || !u.searchParams.has("lng")) throw new HttpError(400, "Use /api/weather?lat=..&lng=..");
+  return json(await forecast(lat, lng, Number(u.searchParams.get("days")) || 5));
 });
