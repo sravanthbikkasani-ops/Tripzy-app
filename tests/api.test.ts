@@ -252,7 +252,7 @@ describe("plan (Gemini -> TripPlan)", () => {
     expect((await plan.POST(post("/api/plan", { prompt: "x", destination: "Goa" }))).status).toBe(200); expect(n).toBe(2);
     let m = 0; mockFetch([[/generativelanguage/, () => { m++; return R({ error: "bad key" }, 403); }]]); expect((await plan.POST(post("/api/plan", { prompt: "x", destination: "Goa" }))).status).toBe(502); expect(m).toBe(1);
   });
-  it("input validation", async () => { expect((await plan.POST(post("/api/plan", { prompt: "" }))).status).toBe(400); expect((await plan.POST(post("/api/plan", { prompt: "x".repeat(1600) }))).status).toBe(400); expect((await plan.POST(post("/api/plan", { prompt: "x", nights: 99 }))).status).toBe(400); });
+  it("input validation", async () => { expect((await plan.POST(post("/api/plan", { prompt: "" }))).status).toBe(400); expect((await plan.POST(post("/api/plan", { prompt: "x".repeat(20_001) }))).status).toBe(400); expect((await plan.POST(post("/api/plan", { prompt: "x", nights: 99 }))).status).toBe(400); });
 });
 
 /* ---------------- Hobby-plan consolidation (<= 12 functions, URLs unchanged) ---------------- */

@@ -3,7 +3,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Plane, Train, Hotel, Car, Bus, Bell, Search, ChevronLeft, ChevronRight, Compass, Sparkles, Briefcase, User,
   Heart, MapPin, Locate, Clock, Check, Mic, Send, Phone, AlertTriangle, ExternalLink, MessageCircle, Copy, Loader2, Wifi,
-  Coffee, Waves, Dumbbell, Wind, ParkingCircle, Flower2, Droplets, ArrowUpRight, X, RefreshCw, Navigation, Star, BedDouble, Ticket, Landmark, Utensils, Lock, LogOut, Upload, Plus, Save, Sun, Moon, Share2, ScanLine, GripVertical, Pencil, Trash2, ArrowLeftRight, CloudRain, Undo2,
+  Coffee, Waves, Dumbbell, Wind, ParkingCircle, Flower2, Droplets, ArrowUpRight, X, RefreshCw, Navigation, Star, BedDouble, Ticket, Landmark, Utensils, Lock, LogOut, Upload, Plus, Save, Sun, Moon, Share2, ScanLine, GripVertical, Pencil, Trash2, ArrowLeftRight, CloudRain, Undo2, Home, ArrowRight, Glasses, Smartphone, Orbit, Eye, Camera,
 } from "lucide-react";
 import { DndContext, DragOverlay, PointerSensor, TouchSensor, closestCorners, useSensor, useSensors, useDroppable } from "@dnd-kit/core";
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -16,6 +16,9 @@ import { fmtTime, fmtDur, nextSaturdayIso, liveTransport } from "./utils/liveSea
 const PlannerPage = React.lazy(() => import("./pages/PlannerPage"));
 const CheckoutPage = React.lazy(() => import("./pages/CheckoutPage"));
 const PartnerUploadPage = React.lazy(() => import("./pages/PartnerUploadPage"));
+const Immersive360 = React.lazy(() => import("./components/Immersive360"));
+const RoomTour360 = React.lazy(() => import("./components/RoomTour360"));
+const VRCanvas = React.lazy(() => import("./components/VRCanvas"));
 
 /* ---------- Configuration ---------- */
 /* Config comes from Vite env vars (see .env.example). Nothing secret is hardcoded in this file. */
@@ -204,9 +207,15 @@ const STATUS_NOTE = {
 
 /* ---------- Photos (Unsplash, with fallback) ---------- */
 const U = (id) => `https://images.unsplash.com/${id}?auto=format&fit=crop&w=900&q=80`;
-const HOTEL_IMGS = ["photo-1566073771259-6a8506099945", "photo-1520250497591-112f2f40a3f4", "photo-1571896349842-33c89424de2d", "photo-1582719508461-905c673771fd", "photo-1551882547-ff40c63fe5fa", "photo-1564501049412-61c2a3083791", "photo-1542314831-068cd1dbfeeb", "photo-1445019980597-93fa8acb246c", "photo-1578683010236-d716f9a3f461", "photo-1455587734955-081b22074882", "photo-1518733057094-95b53143d2a7", "photo-1496417263034-38ec4f0b665a"].map(U);
-/* idx = position in the visible list: consecutive cards walk the pool, so up to HOTEL_IMGS.length cards never share a photo (own live photo, when present, always comes first). */
-const stayImg = (s, idx = 0) => { const h = [...(s?.name || "x")].reduce((a, ch) => a + ch.charCodeAt(0), 0); const n = HOTEL_IMGS.length; const own = s?.photo || (Array.isArray(s?.photos) ? s.photos[0] : ""); const pick = [0, 1, 2].map((k) => HOTEL_IMGS[(h + idx + k * 5) % n]); return own ? [own, ...pick] : pick; };
+const HOTEL_IMGS = ["photo-1566073771259-6a8506099945", "photo-1520250497591-112f2f40a3f4", "photo-1571896349842-33c89424de2d", "photo-1582719508461-905c673771fd", "photo-1551882547-ff40c63fe5fa", "photo-1564501049412-61c2a3083791", "photo-1542314831-068cd1dbfeeb", "photo-1445019980597-93fa8acb246c", "photo-1578683010236-d716f9a3f461", "photo-1455587734955-081b22074882", "photo-1518733057094-95b53143d2a7", "photo-1496417263034-38ec4f0b665a", "photo-1611892440504-42a792e24d32", "photo-1590490360182-c33d57733427", "photo-1582719478250-c89cae4dc85b", "photo-1566665797739-1674de7a421a", "photo-1631049307264-da0ec9d70304", "photo-1618773928121-c32242e63f39", "photo-1584132967334-10e028bd69f7", "photo-1522771739844-6a9f6d5f14af", "photo-1540518614846-7eded433c457", "photo-1590381105924-c72589b9ef3f"].map(U);
+/* Card photo: the property's OWN photo when the listing has one (Hotelbeds / Google Hotels), else a distinct interior from the pool. idx = position in the visible list, so consecutive cards never repeat a photo. */
+const stayImg = (s, idx = 0) => { const n = HOTEL_IMGS.length; const own = s?.photo || (Array.isArray(s?.photos) ? s.photos[0] : ""); const pick = [0, 1].map((k) => HOTEL_IMGS[(idx + k * 11) % n]); return own ? [own, ...pick] : pick; };
+/* "View Room Visuals": up to 4 views per hotel. Own listing photos first; remaining slots come from a hotel-specific walk through the pool (different start and step per hotel), so two hotels never show the same gallery. */
+const hotelGallery = (o, idx = 0) => {
+  const n = HOTEL_IMGS.length; const step = [5, 7, 3, 9].find((k) => k % 2 === 1 && k % 11 !== 0 && n % k !== 0) || 5; const own = arr(o?.photos);
+  return [0, 1, 2, 3].map((i) => { const k = (idx + i * step) % n; const real = !!own[i]; const px = (w) => HOTEL_IMGS[k].replace("w=900", `w=${w}`);
+    return real ? { real, src: [own[i], px(900)], thumb: [own[i], px(240)], label: `Property photo ${i + 1}` } : { real, src: [px(900), HOTEL_IMGS[(k + 1) % n]], thumb: [px(240)], label: STAY_VIEW_LABELS[i] }; });
+};
 /* Theme-matched fallback photos (used when a spot has no photo of its own; PhotoImg falls through to the gradient if a URL fails). */
 const KIND_IMG = {
   beach: [U("photo-1512343879784-a960bf40e7f2"), U("photo-1507525428034-b723cf961d3e")],
@@ -215,50 +224,65 @@ const KIND_IMG = {
   backwater: [U("photo-1602216056096-3b40cc0c9944")],
 };
 
-/* ---------- Distinct, subject-matched destination images ----------
-   Every card gets its OWN photo: imgSub() classifies a place (snow / temple / tea & coffee hills / forest / ...), assignImages() hands out photos from that category's pool
-   so no two visible cards share a URL, and each card keeps an ordered list of distinct backups for onError (PhotoImg walks it). If a category runs dry or every photo fails
-   to load, the card shows a category-accurate illustration (Scenic: snow peaks, gopuram, tea terraces, forest...) instead of repeating a generic image.
-   Snow photos are reserved for real alpine destinations: no other category borrows from "snow". Edit IMG_POOL to swap in your own verified photos. */
-const IMG_POOL = Object.fromEntries(Object.entries({
-  snow: ["photo-1626621341517-bbf3d9990a23", "photo-1486870591958-9b9d0d1dda99", "photo-1519681393784-d120267933ba", "photo-1464822759023-fed622ff2c3b", "photo-1506905925346-21bda4d32df4"],
-  forest: ["photo-1441974231531-c6227db76b6e", "photo-1448375240586-882707db888b", "photo-1473448912268-2022ce9509d8", "photo-1511497584788-876760111969"],
-  tea: ["photo-1596422846543-75c6fc197f07", "photo-1470071459604-3b5ec3a7fe05", "photo-1472214103451-9374bd1c798e", "photo-1500382017468-9049fed747ef"],
-  ghat: ["photo-1469474968028-56623f02e42e", "photo-1500530855697-b586d89ba3ee", "photo-1433086966358-54859d0ed716"],
-  lake: ["photo-1501785888041-af3ef285b470", "photo-1506744038136-46273834b3fb"],
-  palace: ["photo-1599661046289-e31897846e41", "photo-1524492412937-b28074a5d7da", "photo-1564507592333-c60657eea523", "photo-1587474260584-136574528ed5"],
-  ruins: ["photo-1477587458883-47145ed94245"],
-  temple: [], /* add verified South-Indian gopuram photo IDs here; until then temple cards show the drawn gopuram */
-  river: ["photo-1561361513-2d000a50f0dc"],
-  beach: ["photo-1512343879784-a960bf40e7f2", "photo-1507525428034-b723cf961d3e", "photo-1590050752117-238cb0fb12b1", "photo-1519046904884-53103b34b206", "photo-1473116763249-2faaef81ccda"],
-  backwater: ["photo-1602216056096-3b40cc0c9944"],
-}).map(([k, v]) => [k, v.map(U)]));
-const IMG_RELATED = { forest: ["tea", "ghat"], tea: ["ghat", "forest"], ghat: ["tea", "forest", "lake"], lake: ["ghat"], palace: ["ruins"], ruins: ["palace"], temple: [], river: ["ghat"], beach: ["backwater"], backwater: ["beach"], snow: [] };
-const SCENIC_OF = { snow: "snow", temple: "temple", forest: "forest", tea: "tea", ghat: "hills", lake: "backwater", palace: "ruins", ruins: "ruins", river: "ruins", beach: "beach", backwater: "backwater" };
-const imgSub = (d) => {
-  const n = String(d?.name || "").toLowerCase(); const t = String(d?.tagline || "").toLowerCase();
-  if (/manali|kasol|kashmir|spiti|\bleh\b|ladakh|gulmarg|auli|kedarnath|sikkim|gangtok|snow/.test(n) || /snow/.test(t)) return "snow";
-  if (/tirupati|tirumala|srisailam|ujjain|warangal|madurai|rameswaram|kanchipuram|thanjavur|srirangam|temple/.test(n)) return "temple";
-  if (/varanasi|rishikesh|haridwar/.test(n)) return "river";
-  if (/jaipur|udaipur|mysuru|mysore|agra|neemrana|jodhpur|jaisalmer/.test(n)) return "palace";
-  if (/hampi|badami|aihole/.test(n)) return "ruins";
-  if (/munnar|darjeeling|ooty|coonoor|yercaud|coorg|sakleshpur|chikmagalur|valparai|tea|coffee/.test(n)) return "tea";
-  if (/wayanad|ananthagiri|forest|jungle|nagarhole|bandipur|dandeli/.test(n)) return "forest";
-  if (/nagarjuna|dam\b/.test(n)) return "lake";
-  if (/lonavala|matheran|mahabaleshwar|yelagiri|nandi|khandala|panchgani/.test(n)) return "ghat";
-  return d?.kind === "hills" ? "ghat" : d?.kind === "ruins" ? "palace" : d?.kind || "ghat";
+/* ---------- Real, subject-matched destination photographs ----------
+   Every destination maps to the Wikipedia articles of its actual landmarks (e.g. Tirupati -> Venkateswara Temple, Tirumala; Mysuru -> Mysore Palace). The lead photograph of
+   each article is fetched from Wikipedia's public REST API (CORS-enabled, freely licensed Wikimedia Commons images) and cached on the device. Maps, logos, flags and SVGs are
+   rejected, and a global claim table guarantees that no two cards ever show the same photo: if a photo is already used by another card, the next landmark's photo is used.
+   No illustrations or vector placeholders: while a photo loads, or if none can be found, the card shows a plain colour tile with the place name. */
+const DEST_WIKI = {
+  "Goa": ["Calangute", "Baga", "Palolem"], "Kerala": ["Kerala_backwaters", "Alappuzha", "Kumarakom"], "Manali & Kasol": ["Manali,_Himachal_Pradesh", "Rohtang_Pass", "Kasol"],
+  "Jaipur & Udaipur": ["Hawa_Mahal", "City_Palace,_Udaipur", "Amber_Fort"], "Varanasi & Rishikesh": ["Dashashwamedh_Ghat", "Varanasi", "Laxman_Jhula"], "Gokarna": ["Om_Beach", "Kudle_Beach", "Gokarna,_Karnataka"],
+  "Coorg": ["Abbey_Falls", "Madikeri", "Kodagu_district"], "Darjeeling": ["Darjeeling_Himalayan_Railway", "Happy_Valley_Tea_Estate", "Darjeeling"], "Kashmir": ["Dal_Lake", "Gulmarg", "Pahalgam"],
+  "Spiti Valley": ["Key_Monastery", "Chandratal_Lake", "Spiti_Valley"], "Pondicherry": ["Promenade_Beach", "Auroville", "Puducherry"], "Hampi": ["Virupaksha_Temple,_Hampi", "Vittala_Temple", "Hampi"],
+  "Munnar": ["Eravikulam_National_Park", "Mattupetty_Dam", "Munnar"], "Ooty & Coonoor": ["Nilgiri_Mountain_Railway", "Ooty", "Coonoor"], "Indore & Ujjain": ["Mahakaleshwar_Jyotirlinga", "Rajwada", "Lal_Bagh_Palace"],
+  "Leh & Ladakh": ["Pangong_Tso", "Leh_Palace", "Thiksey_Monastery"], "Nandi Hills": ["Nandi_Hills", "Skandagiri"], "Mysuru": ["Mysore_Palace", "Chamundi_Hills", "Brindavan_Gardens,_Mysore"],
+  "Sakleshpur": ["Manjarabad_Fort", "Bisle_Ghat", "Sakleshpur"], "Yercaud": ["Yercaud_Lake", "Shevaroy_Hills", "Yercaud"], "Chikmagalur": ["Mullayanagiri", "Baba_Budangiri", "Chikmagalur"],
+  "Ooty": ["Ooty_Lake", "Ooty", "Doddabetta"], "Wayanad": ["Edakkal_Caves", "Banasura_Sagar_Dam", "Soochipara_Falls", "Wayanad_district"], "Lonavala": ["Bhushi_Dam", "Karla_Caves", "Lonavala"],
+  "Alibaug": ["Kolaba_Fort", "Kashid_Beach", "Alibag"], "Mahabaleshwar": ["Venna_Lake", "Mahabaleshwar", "Pratapgad"], "Matheran": ["Neral–Matheran_Hill_Railway", "Matheran"],
+  "Rishikesh": ["Laxman_Jhula", "Ram_Jhula", "Rishikesh"], "Jaipur": ["Hawa_Mahal", "Amber_Fort", "Jaipur"], "Agra": ["Taj_Mahal", "Agra_Fort", "Fatehpur_Sikri"], "Neemrana": ["Neemrana_Fort", "Neemrana"],
+  "Srisailam": ["Mallikarjuna_Temple,_Srisailam", "Srisailam_Dam", "Srisailam"], "Ananthagiri Hills": ["Ananthagiri_Hills", "Ananthagiri,_Vikarabad_district"], "Warangal": ["Warangal_Fort", "Thousand_Pillar_Temple", "Ramappa_Temple"],
+  "Nagarjuna Sagar": ["Nagarjuna_Sagar_Dam", "Nagarjunakonda", "Nagarjuna_Sagar"], "Mahabalipuram": ["Shore_Temple", "Pancha_Rathas", "Mahabalipuram"], "Yelagiri": ["Jalagamparai_Falls", "Yelagiri"],
+  "Tirupati": ["Venkateswara_Temple,_Tirumala", "Kapila_Theertham", "Tirupati"],
 };
-const nameHash = (x) => [...String(x)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
-/* items in render order -> { [name]: { sub, imgs: [primary, ...distinct backups] } }. Pass the same `prev` map for a second section to keep every URL unique across both. */
-function assignImages(items, prev = {}) {
-  const out = { ...prev }; const used = new Set(Object.values(prev).map((v) => v.imgs[0]).filter(Boolean));
-  const pools = (sub) => { const l = []; for (const k of [sub, ...(IMG_RELATED[sub] || [])]) for (const u of IMG_POOL[k] || []) if (!l.includes(u)) l.push(u); return l; };
-  const rot = (l, h) => (l.length ? l.slice(h % l.length).concat(l.slice(0, h % l.length)) : l);
-  const fresh = items.filter((d) => !out[d.name]);
-  fresh.forEach((d) => { const sub = imgSub(d); const p = rot(pools(sub), nameHash(d.name)).filter((u) => !used.has(u)); const first = p[0]; if (first) used.add(first); out[d.name] = { sub, imgs: first ? [first] : [] }; });
-  fresh.forEach((d) => { const e = out[d.name]; const mine = rot(pools(e.sub), nameHash(d.name) + 1).filter((u) => !used.has(u) && !e.imgs.includes(u)); e.imgs = [...e.imgs, ...mine.slice(0, 2)]; });
-  return out;
+/* Photographs you specified (Wikimedia Commons file names). Served through Special:FilePath, which resolves the correct storage path itself (several of the hashed /a/ab/ folders in the supplied thumb URLs do not match their file names and cannot exist). If a file is missing or fails to load, the card falls back to the Wikipedia landmark photos below. */
+const PIN_FILES = { "Mysuru": "Mysore_Palace_Morning.jpg", "Tirupati": "Tirumala_090615.jpg", "Coorg": "Abbey_Falls,_Coorg.jpg", "Wayanad": "Banasura_Sagar_Dam_Wayanad.jpg", "Chikmagalur": "Mullayanagiri_Peak_Chikmagalur.jpg", "Yercaud": "Yercaud_Lake.jpg", "Nandi Hills": "Nandi_Hills_sunrise.jpg", "Ooty": "Ooty_Lake_boating.jpg", "Ooty & Coonoor": "Ooty_Lake_boating.jpg", "Munnar": "Munnar_hillstation_kerala.jpg", "Hampi": "Hampi_virupaksha_temple.jpg", "Gokarna": "Om_Beach_Gokarna.jpg", "Goa": "Palolem_beach_goa.jpg", "Pondicherry": "Promenade_Beach_Pondicherry.jpg", "Varkala": "Varkala_cliff_beach.jpg", "Manali & Kasol": "Manali_City.jpg", "Kashmir": "Dal_Lake_Hazratbal_Srinagar.jpg", "Spiti Valley": "Key_Monastery_Spiti_Valley.jpg", "Leh & Ladakh": "Pangong_Tso_Lake_Ladakh.jpg" };
+const pinUrl = (name) => (PIN_FILES[name] ? `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(PIN_FILES[name])}?width=800` : "");
+const wikiTitlesOf = (name) => DEST_WIKI[name] || [String(name).split(/[,&]/)[0].trim().replace(/ /g, "_")];
+const BAD_WIKI_IMG = /(\bmap\b|_map|locator|location|seal|logo|flag|emblem|coat_of|symbol|icon|diagram|chart|\.svg|\.gif|\.webm|signature)/i;
+const wikiMem = new Map(); const wikiClaim = new Map(); const wikiByName = new Map();
+function wikiImage(title) {
+  if (wikiMem.has(title)) return wikiMem.get(title);
+  const key = `tzwp3_${title}`; const hit = lsGet(key, null); if (hit?.u) { const r = Promise.resolve(hit.u); wikiMem.set(title, r); return r; }
+  const p = fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`, { headers: { Accept: "application/json" } })
+    .then((r) => (r.ok ? r.json() : null)).then((d) => {
+      if (!d || d.type === "disambiguation") return null;
+      const thumb = d.thumbnail?.source || ""; const orig = d.originalimage?.source || ""; const base = decodeURIComponent((orig || thumb).split("/").pop() || "");
+      if (!(thumb || orig) || BAD_WIKI_IMG.test(base)) return null;
+      return thumb ? thumb.replace(/\/\d+px-/, "/900px-") : orig;
+    }).catch(() => null).then((u) => { if (u) lsSet(key, { u }); else wikiMem.delete(title); return u; });
+  wikiMem.set(title, p); return p;
 }
+/* one photo per card: tries the destination's landmarks in order, skips photos another card already shows or that fail to load */
+function DestPhoto({ name, titles, alt = "" }) {
+  const [url, setUrl] = useState(""); const [bad, setBad] = useState(0); const badRef = useRef(new Set());
+  useEffect(() => {
+    let dead = false;
+    (async () => {
+      const pin = pinUrl(name); if (pin && !badRef.current.has(pin)) { const o0 = wikiClaim.get(pin); if (!o0 || o0 === name) { wikiClaim.set(pin, name); setUrl(pin); return; } }
+      for (const t of titles) {
+        const u = await wikiImage(t); if (dead) return; if (!u || badRef.current.has(u)) continue;
+        const owner = wikiClaim.get(u); if (owner && owner !== name) continue;
+        wikiClaim.set(u, name); wikiByName.set(name, u); setUrl(u); return;
+      }
+      setUrl("");
+    })();
+    return () => { dead = true; };
+  }, [name, titles.join("|"), bad]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!url) return null;
+  return <img key={url} src={url} alt={alt || name} loading="lazy" decoding="async" onError={() => { badRef.current.add(url); if (wikiClaim.get(url) === name) wikiClaim.delete(url); setBad((x) => x + 1); }} className="absolute inset-0 h-full w-full object-cover" />;
+}
+/* every distinct, loadable landmark photo of a destination, for the 360° / AR / VR preview ring */
+async function destPhotos(name) { const urls = []; if (pinUrl(name)) urls.push(pinUrl(name)); for (const t of wikiTitlesOf(name)) { const u = await wikiImage(t); if (u && !urls.includes(u)) urls.push(u); } return urls.slice(0, 5); }
 /* Trending destinations. lat/lng + primary mode drive the live "starting fare" (see realStartingFare). */
 const DEST = [
   { name: "Goa", nights: 3, tagline: "Beachside escape", lat: 15.4909, lng: 73.8278, mode: "Flights", kind: "beach", img: [U("photo-1512343879784-a960bf40e7f2"), U("photo-1507525428034-b723cf961d3e")] },
@@ -345,32 +369,16 @@ const verifiedOf = (b) => {
   if (v != null && v !== "" && !isNaN(Number(v))) return Number(v);
   const m = (b.live_update_note || "").match(/(?:verified|exact)[^₹\d]{0,40}₹\s*([\d,]+)/i); return m ? Number(m[1].replace(/,/g, "")) : null;
 };
-function Scenic({ kind = "beach" }) {
-  const sky = { beach: ["#7dd3fc", "#fde68a"], backwater: ["#bae6fd", "#fef3c7"], hills: ["#a5f3fc", "#d9f99d"], ruins: ["#fdba74", "#fde68a"], snow: ["#bfdbfe", "#f1f5f9"], temple: ["#fed7aa", "#fef3c7"], forest: ["#bbf7d0", "#86efac"], tea: ["#d9f99d", "#bef264"] }[kind] || ["#7dd3fc", "#fde68a"];
-  return (
-    <svg viewBox="0 0 300 400" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 h-full w-full" aria-hidden="true">
-      <defs><linearGradient id={`sk-${kind}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={sky[0]} /><stop offset="1" stopColor={sky[1]} /></linearGradient></defs>
-      <rect width="300" height="400" fill={`url(#sk-${kind})`} /><circle cx="225" cy="95" r="26" fill="#fff7ed" opacity=".9" />
-      {kind === "beach" && <><path d="M0 215 Q75 198 150 215 T300 210 V400 H0Z" fill="#0ea5b7" /><path d="M0 285 Q90 255 180 285 T300 275 V400 H0Z" fill="#fcd34d" /><path d="M70 300 Q66 230 80 190" stroke="#14532d" strokeWidth="7" fill="none" /><path d="M80 190 Q55 175 40 190 M80 190 Q105 172 125 188 M80 190 Q70 165 95 158" stroke="#15803d" strokeWidth="6" fill="none" strokeLinecap="round" /></>}
-      {kind === "backwater" && <><path d="M0 240 H300 V400 H0Z" fill="#14b8a6" /><path d="M0 235 Q50 170 110 215 Q170 160 230 210 Q270 180 300 205 V245 H0Z" fill="#166534" /><path d="M95 300 H205 L190 325 H110Z" fill="#92400e" /><path d="M110 300 Q150 265 190 300Z" fill="#fbbf24" /></>}
-      {kind === "snow" && <><path d="M0 300 L70 140 L120 220 L170 110 L240 230 L300 170 V400 H0Z" fill="#e2e8f0" /><path d="M70 140 L50 185 L68 175 L82 190Z M170 110 L148 160 L168 150 L186 168Z" fill="#fff" /><path d="M0 330 Q100 290 200 330 T300 320 V400 H0Z" fill="#f8fafc" /></>}
-      {kind === "temple" && <><path d="M0 330 H300 V400 H0Z" fill="#92400e" /><path d="M85 330 V250 H215 V330Z" fill="#c2410c" /><path d="M100 250 V215 H200 V250Z" fill="#ea580c" /><path d="M112 215 V185 H188 V215Z" fill="#f97316" /><path d="M126 185 V160 H174 V185Z" fill="#fb923c" /><path d="M140 160 L150 128 L160 160Z" fill="#fdba74" /><rect x="136" y="290" width="28" height="40" fill="#431407" /></>}
-      {kind === "forest" && <><path d="M0 330 H300 V400 H0Z" fill="#14532d" />{[20, 70, 120, 175, 230, 275].map((x, i) => <path key={x} d={`M${x} ${340 - (i % 3) * 14} L${x + 28} ${210 - (i % 2) * 20} L${x + 56} ${340 - (i % 3) * 14}Z`} fill={i % 2 ? "#15803d" : "#166534"} />)}</>}
-      {kind === "tea" && <><path d="M0 230 Q120 190 300 240 V400 H0Z" fill="#65a30d" />{[270, 295, 320, 345, 370].map((y, i) => <path key={y} d={`M0 ${y} Q150 ${y - 40 + i * 4} 300 ${y - 10}`} stroke="#3f6212" strokeWidth="9" fill="none" opacity=".75" />)}</>}
-      {kind === "hills" && <><path d="M0 250 Q70 170 140 230 Q210 150 300 235 V400 H0Z" fill="#4ade80" /><path d="M0 310 Q90 250 170 300 Q240 260 300 300 V400 H0Z" fill="#15803d" /></>}
-      {kind === "ruins" && <><path d="M0 290 H300 V400 H0Z" fill="#b45309" /><ellipse cx="80" cy="285" rx="60" ry="42" fill="#92400e" /><ellipse cx="190" cy="295" rx="70" ry="50" fill="#a16207" /><ellipse cx="260" cy="300" rx="40" ry="32" fill="#78350f" /><path d="M120 250 V190 H150 V250Z" fill="#7c2d12" /></>}
-    </svg>
-  );
-}
 function PhotoImg({ src, alt = "" }) {
   const list = (Array.isArray(src) ? src : [src]).filter(Boolean); const [i, setI] = useState(0);
   if (i >= list.length) return null;
   return <img key={i} src={list[i]} alt={alt} onError={() => setI((x) => x + 1)} className="absolute inset-0 h-full w-full object-cover" />;
 }
+const KIND_TINT = { beach: "from-sky-400 to-cyan-700", backwater: "from-emerald-500 to-teal-800", hills: "from-lime-500 to-emerald-800", ruins: "from-amber-500 to-orange-800" };
 function Img({ src, kind = "beach", cls = "", children }) {
   return (
     <div className={`relative overflow-hidden bg-slate-300 ${cls}`}>
-      <Scenic kind={kind} />
+      <div className={`absolute inset-0 bg-gradient-to-br ${KIND_TINT[kind] || KIND_TINT.hills}`} />
       {src && <PhotoImg src={src} />}
       <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent" />
       {children}
@@ -400,12 +408,21 @@ const STAY_PHOTO_IDS = ["photo-1611892440504-42a792e24d32", "photo-1590490360182
 const STAY_VIEW_LABELS = ["Bedroom interior", "Washroom / Suite", "Property exterior", "View / Dining"];
 const stayPhoto = (id, w = 640) => `https://images.unsplash.com/${id}?auto=format&fit=crop&w=${w}&q=70`;
 const STAY_TYPES = ["Hotel", "Resort", "Homestay", "Cottage", "Hostel"];
+/* Market floors for ESTIMATED rates only (never applied to live Hotelbeds / Google Hotels prices): a private hotel room in Goa is not ₹350. */
+const CITY_RATE_X = { goa: 1.35, mumbai: 1.5, delhi: 1.3, "new delhi": 1.3, bengaluru: 1.2, bangalore: 1.2, udaipur: 1.3, jaipur: 1.1, kochi: 1.1, pondicherry: 1.2, puducherry: 1.2, manali: 1.15, darjeeling: 1.05, shimla: 1.1, mysuru: 1.0, hyderabad: 1.15, chennai: 1.1, kolkata: 1.05, agra: 1.0, varanasi: 1.0, rishikesh: 1.0, ooty: 1.1, munnar: 1.1, coorg: 1.15 };
+const TIER_FLOOR = { Hostel: 900, Homestay: 1300, Cottage: 1500, Hotel: { 1: 1100, 2: 1300, 3: 2000, 4: 4000, 5: 8500 }, Resort: { 1: 1800, 2: 2200, 3: 3200, 4: 5500, 5: 11000 } };
+function rateFloor(type, stars, cityText) {
+  const t = String(cityText || "").toLowerCase(); const key = Object.keys(CITY_RATE_X).find((c) => t.includes(c)); const x = key ? CITY_RATE_X[key] : 1;
+  const b = TIER_FLOOR[type]; const base = typeof b === "number" ? b : (b?.[Math.min(5, Math.max(1, stars))] || 2000); return Math.round((base * x) / 50) * 50;
+}
 function cleanStay(s, nights, rooms, area0 = "") {
   const rating = Math.min(5, Math.max(1, Number(s?.rating) || 4.2));
   const stars = Math.min(5, Math.max(1, Math.round(Number(s?.stars) || (rating >= 4.6 ? 5 : rating >= 4.2 ? 4 : 3))));
   let perNight = Math.max(0, Math.round(Number(s?.perNight) || 0)); let totalStay = Math.max(0, Math.round(Number(s?.totalStay) || 0));
   const nn = Math.max(1, nights || 1); const rr = Math.max(1, rooms || 1);
   if (!perNight && totalStay) perNight = Math.round(totalStay / (nn * rr));
+  const typeC = STAY_TYPES.find((x) => x.toLowerCase() === String(s?.type || "").toLowerCase()) || "Hotel"; const liveRate = s?.source === "hotelbeds" || s?.source === "serpapi"; const est = !liveRate && !s?.custom;
+  if (est) { const fl = rateFloor(typeC, Number(s?.stars) || 3, `${area0} ${s?.area || ""}`); if (perNight < fl) { if (!nights && totalStay && perNight) totalStay = Math.round((totalStay * fl) / perNight); perNight = fl; if (nights) totalStay = 0; } }
   if (nights) totalStay = perNight * nn * rr;
   const am = Array.isArray(s?.amenities) ? s.amenities : String(s?.amenities || "").split(/[|,]/);
   const amenities = am.map((x) => String(x).trim()).filter(Boolean).slice(0, 6);
@@ -413,8 +430,8 @@ function cleanStay(s, nights, rooms, area0 = "") {
     name: String(s?.name || "").trim(), area: scrub(s?.area || area0), type: STAY_TYPES.find((x) => x.toLowerCase() === String(s?.type || "").toLowerCase()) || "Hotel",
     stars, perNight, totalStay, rating: Math.round(rating * 10) / 10, roomType: String(s?.roomType || "Standard Room"),
     amenities: amenities.length ? amenities : ["Free Wi-Fi", "AC Room", "24h Reception"], note: scrub(s?.note || "Clean rooms, verified location"), custom: !!s?.custom,
-    photos: (Array.isArray(s?.photos) ? s.photos : []).map(String).filter((u) => /^https:\/\//.test(u)).slice(0, 6), source: String(s?.source || ""), reviews: Math.max(0, Math.round(Number(s?.reviews) || 0)),
-    ...(s?.rateKey ? { rateKey: String(s.rateKey), hotelCode: String(s.hotelCode || ""), liveTotal: Math.round(Number(s.liveTotal) || 0) } : {}),
+    photos: (Array.isArray(s?.photos) ? s.photos : []).map(String).filter((u) => /^https:\/\//.test(u)).slice(0, 6), source: String(s?.source || ""), est, reviews: Math.max(0, Math.round(Number(s?.reviews) || 0)),
+    ...(s?.panorama ? { panorama: String(s.panorama) } : {}), ...(s?.rateKey ? { rateKey: String(s.rateKey), hotelCode: String(s.hotelCode || ""), liveTotal: Math.round(Number(s.liveTotal) || 0) } : {}),
   };
 }
 /* Well-known properties for offline planning: [name, area, type, stars, ₹ per room per night (estimate), rating, room category, amenities] */
@@ -502,7 +519,7 @@ function normalizeTrip(t) {
   let returnJourney = t.oneWay ? [] : (Array.isArray(t.returnJourney) ? t.returnJourney : []).map((j) => ({ t: scrub(j?.t || ""), s: scrub(j?.s || "") }));
   let days = (Array.isArray(t.days) ? t.days : []).map((d) => ({
     title: String(d?.title || "Day"),
-    stops: (Array.isArray(d?.stops) ? d.stops : []).map((x) => ({ time: String(x?.time || ""), mins: Number(x?.mins) || 60, cost: Number(x?.cost) || 0, ...(x?.id ? { id: String(x.id) } : {}), name: String(x?.name || "Stop"), note: String(x?.note || ""), walk: String(x?.walk || ""), planB: scrub(String(x?.planB || x?.plan_b || "")) })),
+    stops: (Array.isArray(d?.stops) ? d.stops : []).map((x) => ({ time: String(x?.time || ""), mins: Number(x?.mins) || 60, cost: Number(x?.cost) || 0, ...(x?.id ? { id: String(x.id) } : {}), name: String(x?.name || "Stop"), note: String(x?.note || ""), walk: String(x?.walk || ""), zone: String(x?.zone || "").slice(0, 80), planB: scrub(String(x?.planB || x?.plan_b || "")) })),
   }));
   const transportOptions = (Array.isArray(t.transportOptions) ? t.transportOptions : []).map((tr) => ({
     mode: ["Flights", "Trains", "Buses", "Cabs"].includes(tr?.mode) ? tr.mode : "Buses",
@@ -981,7 +998,7 @@ async function fetchHotels({ dest, ci, nights, pax, rooms, maxPN = 0, exclude = 
       const list = (r.offers || []).filter((o) => o.rates?.length).map((o) => {
         const rate = o.rates[0];
         return cleanStay({ name: o.name, area: o.area || short, type: "Hotel", stars: o.stars, rating: o.rating || 0, perNight: Math.round(rate.total / nn / rr), liveTotal: rate.total, roomType: rate.room_name, amenities: [rate.board].filter(Boolean),
-          photos: (o.photos || []).map((p) => p.url), note: `Live rate from Hotelbeds · ${rate.board}`, source: "hotelbeds", rateKey: rate.rate_key, hotelCode: o.hotel_code }, nights, rooms, short);
+          photos: (o.photos || []).map((p) => p.url), panorama: o.is_360_verified ? o.panorama_url : undefined, note: `Live rate from Hotelbeds · ${rate.board}`, source: "hotelbeds", rateKey: rate.rate_key, hotelCode: o.hotel_code }, nights, rooms, short);
       }).filter((x) => x.name && x.perNight > 0 && !seen.has(x.name.toLowerCase()));
       if (list.length) out = { list, source: "hotelbeds", next: "" };
       else liveNote = { kind: "info", text: `Hotelbeds has no available rooms near ${short} for these dates. Showing other sources below.` };
@@ -1226,10 +1243,18 @@ const parseClock = (s) => {
 const fmtClock = (mins) => { const m = ((Math.round(mins) % 1440) + 1440) % 1440; let h = Math.floor(m / 60); const mm = m % 60; const ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12; return `${String(h).padStart(2, "0")}:${String(mm).padStart(2, "0")} ${ap}`; };
 const walkMins = (w) => { const m = String(w || "").match(/(\d+)\s*(?:min|m\b)/i); return m ? Number(m[1]) : null; };
 /* Lay the stops of one day end to end from `start`, keeping meal times sensible */
+/* Stable neighbourhood clustering: zones keep the order in which they first appear; stops without a zone stay put. */
+function groupByZone(stops) {
+  const zs = [...new Set(arr(stops).map((x) => x.zone).filter(Boolean))]; if (zs.length < 2) return arr(stops);
+  const out = []; const seen = new Set(); arr(stops).forEach((x) => { if (!x.zone) { out.push(x); return; } if (seen.has(x.zone)) return; seen.add(x.zone); arr(stops).filter((y) => y.zone === x.zone).forEach((y) => out.push(y)); }); return out;
+}
+/* Transit between two consecutive stops when we know their zones: same neighbourhood is short, a different one is a real hop. Estimate, not a routed time. */
+function legMinsFor(prev, s) { const base = walkMins(s.walk) ?? 20; if (prev?.zone && s.zone) return prev.zone === s.zone ? Math.min(base, 15) : Math.max(base, 30); return base; }
 function retimeStops(stops, start = 540) {
   let t = start;
-  return arr(stops).map((s, i) => {
-    if (i > 0) t += Math.max(5, walkMins(s.walk) ?? 20);
+  return arr(stops).map((s0, i, all) => {
+    const s = i > 0 && all[i - 1]?.zone && s0.zone ? { ...s0, walk: `${legMinsFor(all[i - 1], s0)} min` } : s0;
+    if (i > 0) t += Math.max(5, legMinsFor(all[i - 1], s));
     const name = String(s.name || ""); const meal = MEAL_RE.test(name);
     if (meal && /lunch/i.test(name) && t < 720) t = 750; else if (meal && /dinner/i.test(name) && t < 1140) t = 1170;
     const mins = Math.max(15, Math.round(Number(s.mins) || 60)); const out = { ...s, time: fmtClock(t), mins };
@@ -1360,7 +1385,7 @@ function applyAgentItinerary(t, items, ctx) {
     stopsIn.forEach((x) => {
       const di = Math.min(maxDay, Math.max(1, Math.round(Number(x.day)) || 1)) - 1; let id = String(x.id || ""); if (!id || seen.has(id)) id = newSid(); seen.add(id); const old = oldById.get(id);
       const tm = Number(x.transit_mins);
-      byDay[di].push({ id, time: String(x.time_slot || old?.time || ""), mins: Math.max(15, Math.round(Number(x.duration_mins ?? x.mins) || old?.mins || 60)), cost: Math.max(0, Math.round(Number(x.cost) || 0)), name: scrub(String(x.title || old?.name || "Stop")).slice(0, 120), note: scrub(String(x.note || old?.note || x.location || "")).slice(0, 200), walk: Number.isFinite(tm) && x.transit_mins != null ? `${Math.max(0, Math.round(tm))} min` : old?.walk || "", planB: scrub(String(x.plan_b || old?.planB || "")).slice(0, 200), ...(Number.isFinite(Number(x.lat)) && x.lat != null ? { lat: Number(x.lat), lng: Number(x.lng) } : {}) });
+      byDay[di].push({ id, time: String(x.time_slot || old?.time || ""), mins: Math.max(15, Math.round(Number(x.duration_mins ?? x.mins) || old?.mins || 60)), cost: Math.max(0, Math.round(Number(x.cost) || 0)), name: scrub(String(x.title || old?.name || "Stop")).slice(0, 120), note: scrub(String(x.note || old?.note || x.location || "")).slice(0, 200), walk: Number.isFinite(tm) && x.transit_mins != null ? `${Math.max(0, Math.round(tm))} min` : old?.walk || "", planB: scrub(String(x.plan_b || old?.planB || "")).slice(0, 200), zone: String(x.zone || old?.zone || "").slice(0, 80), ...(Number.isFinite(Number(x.lat)) && x.lat != null ? { lat: Number(x.lat), lng: Number(x.lng) } : {}) });
     });
     const days = byDay.map((stops, i) => {
       const parsed = stops.map((s) => parseClock(s.time)); const ok = stops.length > 0 && parsed.every((p) => p != null) && parsed.every((p, k) => k === 0 || p >= parsed[k - 1]);
@@ -1412,7 +1437,7 @@ function offlineAgent(trip, label, ctx) {
 async function runAgent({ message, trip, ctx, history, issues }) {
   const stays = arr(trip.stayOptions); const trs = arr(trip.transportOptions);
   const state = {
-    trip_context: { destination: ctx.dest, starting_from: ctx.pickup, dates: ctx.dates, start_date: ctx.startISO, nights: ctx.nights, travelers: ctx.pax, group: ctx.group, pace: ctx.pace, own_stay_no_hotel: !!trip.noStay, one_way: !!trip.oneWay, traveler_wishes: String(ctx.wish || "").slice(0, 300) },
+    trip_context: { destination: ctx.dest, starting_from: ctx.pickup, dates: ctx.dates, start_date: ctx.startISO, nights: ctx.nights, travelers: ctx.pax, group: ctx.group, pace: ctx.pace, own_stay_no_hotel: !!trip.noStay, one_way: !!trip.oneWay, traveler_wishes: String(ctx.wish || "").slice(0, 8000) },
     budget_inr: ctx.budget || null, trip_total_estimate_inr: trip.totalCost, over_budget_by_inr: ctx.budget > 0 ? Math.max(0, trip.totalCost - ctx.budget) : 0,
     cost_breakdown: arr(trip.breakdown).map((b) => ({ label: b.label, amount: b.amount })),
     transport_options: trs.map((o, i) => ({ mode: o.mode, name: o.name, total_fare: o.totalFare, duration: o.duration, selected: i === (trip.selectedTransportIdx || 0) })),
@@ -1664,12 +1689,14 @@ function StopView({ s, handle, overlay, onSwap, onRemove, editing, setEditing, f
     </div>
   );
 }
-function SortableStop({ s, onPatch, onRemove, onSwap }) {
+function SortableStop({ s, onPatch, onRemove, onSwap, zoneHead }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: s.id });
   const [editing, setEditing] = useState(!!s.fresh); const [form, setForm] = useState({ name: s.name, mins: String(s.mins), cost: String(s.cost || 0) });
-  const handle = <button ref={setActivatorNodeRef} {...attributes} {...listeners} type="button" aria-label={`Drag to reorder ${s.name}`} title="Drag to reorder" className={gripPill}><GripVertical size={18} /></button>;
+  const handle = <button ref={setActivatorNodeRef} type="button" aria-label={`Drag to reorder ${s.name}`} title="Drag the card to reorder" className={gripPill}><GripVertical size={18} /></button>;
+  const drag = editing ? {} : { ...attributes, ...listeners }; /* the WHOLE card is the drag target (mouse: move 6px; touch: press and hold briefly so scrolling still works) */
   return (
-    <div ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.35 : 1 }}>
+    <div ref={setNodeRef} {...drag} style={{ transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.35 : 1, cursor: editing ? "auto" : "grab" }}>
+      {zoneHead && <div data-zone-head className="mb-1.5 mt-1 flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-wide text-blue-800 tzd-text-blue-300"><MapPin size={12} />{zoneHead}</div>}
       <StopView s={s} handle={handle} editing={editing} setEditing={setEditing} form={form} setForm={setForm} onSwap={() => onSwap(s)} onRemove={() => onRemove(s.id)}
         onSave={() => { onPatch(s.id, { name: form.name.trim() || s.name, mins: Math.max(15, Number(form.mins) || s.mins), cost: Math.max(0, Number(form.cost) || 0), fresh: false }); setEditing(false); }} />
     </div>
@@ -1681,8 +1708,8 @@ function DayColumn({ di, children, empty }) {
 }
 const locateStop = (list, id) => (String(id).startsWith("day-") ? Number(String(id).slice(4)) : list.findIndex((d) => d.stops.some((s) => s.id === id)));
 /* Drag-and-drop board: reorder stops inside a day or move them between days. Works with mouse, pen and touch. */
-function DayBoard({ days, labels, onChange, onSwap }) {
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 8 } }));
+function DayBoard({ days, labels, onChange, onSwap, showZones }) {
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 8 } }));
   const [draft, setDraft] = useState(null); const [activeId, setActiveId] = useState(null);
   const view = draft || days; const activeStop = activeId ? view.flatMap((d) => d.stops).find((s) => s.id === activeId) : null;
   const onDragStart = ({ active }) => { setActiveId(active.id); setDraft(days.map((d) => ({ ...d, stops: [...d.stops] }))); };
@@ -1712,7 +1739,7 @@ function DayBoard({ days, labels, onChange, onSwap }) {
               <button type="button" onClick={() => add(di)} aria-label={`Add a stop to day ${di + 1}`} className="flex items-center gap-1 rounded-full border border-blue-700 px-2.5 py-0.5 text-[11px] font-bold text-blue-700 tzd-border-blue-400 tzd-text-blue-300"><Plus size={12} />Add stop</button></div>
             <SortableContext items={d.stops.map((s) => s.id)} strategy={verticalListSortingStrategy}>
               <DayColumn di={di} empty={!d.stops.length}>
-                {d.stops.map((s) => <SortableStop key={s.id} s={s} onPatch={patch} onRemove={remove} onSwap={(x) => onSwap(x, di)} />)}
+                {d.stops.map((s, si) => <SortableStop key={s.id} s={s} zoneHead={showZones && s.zone && s.zone !== d.stops[si - 1]?.zone ? s.zone : ""} onPatch={patch} onRemove={remove} onSwap={(x) => onSwap(x, di)} />)}
               </DayColumn>
             </SortableContext>
           </div>))}
@@ -1743,7 +1770,7 @@ function SortableLeg({ id, label, children }) {
   return <div ref={setNodeRef} data-leg-id={id} style={{ transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.35 : 1 }}>{children(handle)}</div>;
 }
 function LegList({ ids, onReorder, labelOf, render }) {
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 8 } }));
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 8 } }));
   const onDragEnd = ({ active, over }) => { if (!over || active.id === over.id) return; const from = ids.indexOf(active.id), to = ids.indexOf(over.id); if (from < 0 || to < 0) return; onReorder(arrayMove(ids, from, to)); };
   return (
     <DndContext sensors={sensors} collisionDetection={closestCorners} onDragEnd={onDragEnd}>
@@ -1883,7 +1910,7 @@ function TripzyInner() {
   const [co, setCo] = useState(() => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + 10); return d; });
   const [adults, setAdults] = useState("2");
   const [wish, setWish] = useState("Beachside sunrise walks, local coastal thali spots, and scenic rides. Skip tourist traps.");
-  const [budget, setBudget] = useState("8000");
+  const [budget, setBudget] = useState("20000");
   const [pace, setPace] = useState("Balanced");
   const [group, setGroup] = useState("Friends");
   // Travelers drives Travel Group: 1 traveler = Solo (selector hidden); 2+ never shows Solo
@@ -1893,7 +1920,7 @@ function TripzyInner() {
   const [oneWay, setOneWay] = useState(false);
 
   // trip data
-  const [trip, setTrip] = useState(() => normalizeTrip(sampleTrip("Goa, India", "Bengaluru, Karnataka", 3, { budget: 8000, pax: 2 })));
+  const [trip, setTrip] = useState(() => normalizeTrip(sampleTrip("Goa, India", "Bengaluru, Karnataka", 3, { budget: 20000, pax: 2 })));
   useEffect(() => { setStudioPlan(null); }, [trip]); // a rebuilt / edited app trip refreshes Studio
   const studioFallback = React.useMemo(() => {
     if (screen !== "studio" || !trip) return null;
@@ -1918,7 +1945,7 @@ function TripzyInner() {
   const [saving, setSaving] = useState(false);
   const [city, setCity] = useState("Goa"); const [cityIn, setCityIn] = useState("");
   const [stays, setStays] = useState([]); const [staysBusy, setStaysBusy] = useState(false); const [staysNote, setStaysNote] = useState(null);
-  const [search, setSearch] = useState(""); const [moreOpen, setMoreOpen] = useState({ trending: false, weekend: false });
+  const [search, setSearch] = useState(""); const [moreOpen, setMoreOpen] = useState({ trending: false, weekend: false }); const [immersive, setImmersive] = useState(null); const [xrStay, setXrStay] = useState(null);
   const [tm, setTm] = useState("Buses"); const [tFrom, setTFrom] = useState("Bengaluru"); const [tTo, setTTo] = useState("Goa");
   const [tDate, setTDate] = useState(() => new Date(Date.now() + 864e5).toISOString().slice(0, 10)); const [tRet, setTRet] = useState(""); const [tPax, setTPax] = useState("2");
   const [tRes, setTRes] = useState([]); const [tBusy, setTBusy] = useState(false); const [tNote, setTNote] = useState(null);
@@ -1953,6 +1980,52 @@ function TripzyInner() {
   const go = (s) => { setHist((h) => [...h, screen]); setScreen(s); setMsg(""); window.scrollTo?.(0, 0); };
   const back = () => { const h = [...hist]; const p = h.pop() || "explore"; setHist(h); setScreen(p); setMsg(""); };
   const jump = (s) => { setHist([]); setScreen(s); setMsg(""); };
+
+  /* ---- Active plan draft: auto-saved (itinerary, hotel, custom transport, reordered stops, edits, form) and restorable ---- */
+  const DRAFT_KEY = "tripzy_active_plan_v1";
+  const readDraft = () => { try { const a = sessionStorage.getItem(DRAFT_KEY) || localStorage.getItem(DRAFT_KEY); const d = a ? JSON.parse(a) : null; return d && d.v === 1 && d.trip && arr(d.trip.days).length ? d : null; } catch { return null; } };
+  const [draft, setDraft] = useState(() => readDraft()); const [draftOn, setDraftOn] = useState(false); // draftOn: a plan was built or resumed in this session (the untouched sample trip is never saved)
+  const planLive = draftOn && ["itinerary", "map", "confirm", "chat"].includes(screen) && !!trip && arr(trip.days).length > 0;
+  useEffect(() => {
+    if (!planLive) return;
+    const h = setTimeout(() => {
+      const d = { v: 1, savedAt: Date.now(), screen: screen === "chat" || screen === "confirm" ? "itinerary" : screen, form: { dest, pickup, adults, wish, budget, pace, group, byHood, homeStay, oneWay, ci: +ci, co: co ? +co : 0 }, trip };
+      try { const j = JSON.stringify(d); try { sessionStorage.setItem(DRAFT_KEY, j); } catch {} localStorage.setItem(DRAFT_KEY, j); } catch {}
+      setDraft(d);
+    }, 400);
+    return () => clearTimeout(h);
+  }, [planLive, trip, dest, pickup, adults, wish, budget, pace, group, byHood, homeStay, oneWay, ci, co]); // eslint-disable-line
+  const clearDraft = () => { setDraftOn(false); try { sessionStorage.removeItem(DRAFT_KEY); localStorage.removeItem(DRAFT_KEY); } catch {} setDraft(null); };
+  const resumeDraft = () => {
+    const d = draft || readDraft(); if (!d) return; const f = d.form || {};
+    if (f.dest) setDest(f.dest); if (f.pickup) setPickup(f.pickup); if (f.adults) setAdults(String(f.adults)); setWish(f.wish ?? ""); if (f.budget != null) setBudget(String(f.budget));
+    if (f.pace) setPace(f.pace); if (f.group) setGroup(f.group); setByHood(f.byHood !== false); setHomeStay(!!f.homeStay); setOneWay(!!f.oneWay);
+    if (f.ci) setCi(new Date(f.ci)); if (f.co) setCo(new Date(f.co));
+    setTrip(normalizeTrip(d.trip)); setDraftOn(true); setHist(["explore", "plan"]); setScreen(d.screen === "map" ? "itinerary" : (d.screen || "itinerary")); setMsg("");
+  };
+  /* ---- Browser Back: closes only the top-most sub-view (Room Visuals, 360 preview), then steps screens (Plan Ready -> planner form, Route Map -> itinerary). The draft is never wiped. ---- */
+  const layers = (inspectStay != null ? 1 : 0) + (immersive ? 1 : 0) + (xrStay ? 1 : 0);
+  const pushed = useRef({ screens: 0, layers: 0 }); const ignorePop = useRef([]); const popClosed = useRef(0); // ignorePop: expiry times of programmatic history moves whose popstate we must not act on
+  const quietGo = (n) => { const exp = Date.now() + 1200; ignorePop.current.push(exp); /* history.go(n) fires ONE popstate */ try { window.history.go(n); } catch { ignorePop.current.length = 0; } };
+  useEffect(() => { // a screen change made by go()/back() mirrors into the browser history
+    const want = hist.length; const have = pushed.current.screens;
+    if (want > have) { for (let i = have; i < want; i++) { try { window.history.pushState({ tz: 1 }, ""); } catch {} } }
+    else if (want < have) quietGo(want - have);
+    pushed.current.screens = want;
+  }, [hist.length]);
+  useEffect(() => {
+    const have = pushed.current.layers;
+    if (layers > have) { for (let i = have; i < layers; i++) { try { window.history.pushState({ tz: 1, layer: i + 1 }, ""); } catch {} } }
+    else if (layers < have) { if (popClosed.current > 0) popClosed.current -= 1; else quietGo(layers - have); }
+    pushed.current.layers = layers;
+  }, [layers]);
+  const popRef = useRef(null);
+  popRef.current = () => {
+    ignorePop.current = ignorePop.current.filter((t) => t > Date.now()); if (ignorePop.current.length) { ignorePop.current.shift(); return; }
+    if (pushed.current.layers > 0) { popClosed.current += 1; if (xrStay) setXrStay(null); else if (immersive) setImmersive(null); else setInspectStay(null); return; }
+    if (hist.length) { pushed.current.screens = hist.length - 1; const h = [...hist]; const p = h.pop(); setHist(h); setScreen(p); setMsg(""); }
+  };
+  useEffect(() => { const f = () => popRef.current && popRef.current(); window.addEventListener("popstate", f); return () => window.removeEventListener("popstate", f); }, []);
   const st = booking?.status || "confirmed";
   const note = booking?.live_update_note || "Your Tripzy team has confirmed your itinerary. Boarding passes will appear here.";
   const confirmed = st === "confirmed" || st === "cab_assigned";
@@ -2097,6 +2170,7 @@ function TripzyInner() {
     const prompt = `You are ${student ? "Tripzy Student, an expert budget-travel planner for college students and backpackers in India" : "Tripzy, an intelligent, budget-conscious Indian travel planner and logistics expert"}. Plan a customized ${isOneWay ? "ONE-WAY" : "ROUND-TRIP"} itinerary starting from exact pickup "${pickup}"${coords ? ` (GPS ${coords.lat}, ${coords.lng})` : ""} to "${d0}", dates ${dates} (${nights} nights), ${pax} travelers, ${group}, pace ${pace}, total budget ₹${budget || "flexible"}.
 User's exact request: "${wish}"
 ${rules}
+${byHood ? `NEIGHBORHOOD GROUPING: put the neighborhood/zone of every stop in "zone" (e.g. "North Goa · Baga–Calangute–Anjuna", "South Goa · Palolem–Agonda", "Old Mysuru · Palace & Market"). Keep stops of the same zone consecutive within a day so the traveler never zig-zags across town, and make "walk" the realistic transit time from the previous stop.` : ""}
 Return ONLY valid JSON matching this exact schema:
 {
   "title": string,
@@ -2110,7 +2184,7 @@ Return ONLY valid JSON matching this exact schema:
   "breakdown": [{"label": string, "amount": number}],
   "journey": [{"t": string, "s": string}],
   "returnJourney": [{"t": string, "s": string}],
-  "days": [{"title": string, "stops": [{"time": string, "mins": number, "cost": number, "name": string, "note": string, "walk": string, "planB": string}]}],
+  "days": [{"title": string, "stops": [{"time": string, "mins": number, "cost": number, "name": string, "note": string, "walk": string, "zone": string, "planB": string}]}],
   "tips": [{"type": "weather"|"packing"|"safety"|"etiquette"|"backup"|"tip", "text": string, "items": [string]}]
 }`;
 
@@ -2122,6 +2196,7 @@ Return ONLY valid JSON matching this exact schema:
       t = JSON.parse(raw.replace(/```json|```/g, "").trim());
       if (!t.journey || !t.breakdown || (!noStay && !t.days?.length)) throw new Error("Incomplete AI JSON");
       if (!t.transportOptions?.length) t.transportOptions = fb0.transportOptions;
+      if (byHood) t.days = arr(t.days).map((d) => ({ ...d, stops: groupByZone(arr(d.stops)) }));
       if (!noStay) t.stayOptions = live?.list?.length ? live.list : fb0.stayOptions;
       t.noStay = noStay;
       t.oneWay = isOneWay;
@@ -2145,7 +2220,7 @@ Return ONLY valid JSON matching this exact schema:
     if (cancelled.current) return;
     if (live?.liveNote?.kind === "error") t.note = `${t.note ? t.note + " " : ""}${live.liveNote.text}`;
     hotelTok.current = live?.next || ""; t.travelers = pax;
-    setTrip(t); setBStep(4);
+    setTrip(t); setDraftOn(true); setBStep(4);
     setAgentNotes(t.tips?.length ? t.tips : offlineTips(ci, t.subtitle || d0.split(",")[0]));
     setChat([{ r: "ai", t: `Your ${t.subtitle || d0} itinerary is ready. Pick a hotel from the list, drag stops to reorder them, tap a quick action, or type here (for example "switch to train") to change transport or stops.` }]);
     setTimeout(() => { if (!cancelled.current) { setHist(["explore", "plan"]); setScreen("itinerary"); } }, 500);
@@ -2516,7 +2591,15 @@ Return ONLY valid JSON matching this exact schema:
 
   /* ---------- Screens ---------- */
   const S = {};
+  const ResumeBanner = () => {
+    if (!draft || draft.trip == null) return null; const nm = draft.trip.subtitle || draft.form?.dest || "your trip"; const when = new Date(draft.savedAt || Date.now()).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    return (<div data-testid="resume-banner" className="mx-auto mt-3 flex w-full max-w-6xl flex-wrap items-center gap-2 rounded-2xl border border-blue-300 bg-blue-50 px-4 py-3 text-blue-900 md:w-[calc(100%-2rem)]">
+      <div className="min-w-0 flex-1"><div className="text-sm font-extrabold">Resume Your Active Plan</div><div className="truncate text-xs text-blue-800">{nm} · saved {when} · your edits are kept</div></div>
+      <button type="button" onClick={resumeDraft} className="rounded-xl bg-blue-800 px-4 py-2 text-xs font-extrabold text-white">Resume</button>
+      <button type="button" onClick={clearDraft} aria-label="Discard saved plan" className="rounded-xl border border-blue-300 bg-white px-3 py-2 text-xs font-bold text-blue-800">Discard</button></div>);
+  };
   S.explore = () => {
+    const resumeEl = ResumeBanner();
     const m = search.match(/^(.+?)\s+(?:to|→|-)\s+(.+)$/i);
     const target = m ? m[2].trim() : search.trim();
     const cat = (l) => (l === "Hotels" ? openStays(search.trim() ? target : "Goa") : openTransport(l, m?.[1]?.trim(), m?.[2]?.trim()));
@@ -2524,6 +2607,7 @@ Return ONLY valid JSON matching this exact schema:
     return (
       <div className="pb-24">
         <div className="flex items-center justify-between px-4 py-3"><Logo /><div className="flex items-center gap-2"><Round onClick={() => jump("trip")} label="Notifications"><Bell size={18} /></Round></div></div>
+        {resumeEl}
         <div className="w-full">
         <div className="flex justify-between px-5 py-2 md:justify-center md:gap-16">
           {CATS.slice(0, 3).map(([l, I, c]) => (<button key={l} onClick={() => cat(l)} className="flex flex-col items-center gap-1.5 text-xs font-semibold text-slate-900"><span className={`rounded-full p-4 ${c}`}><I size={22} /></span>{l}</button>))}
@@ -2544,17 +2628,19 @@ Return ONLY valid JSON matching this exact schema:
           const here = coords || BENGALURU; const originCity = (coords ? (pickup.split(",")[0] || "your location") : "Bengaluru").trim();
           const trending = DEST.map((d) => { const rk = roadKmTo(here, d); return { ...d, rk, fare: realStartingFare(d, rk) }; });
           const weekend = WEEKEND_SPOTS.map((d) => { const rk = roadKmTo(here, d); return { ...d, rk, fare: realStartingFare(d, rk) }; }).filter((d) => d.rk <= 300).sort((a, b) => a.rk - b.rk);
-          const imgs = assignImages([...trending, ...weekend]);
-          const gridCls = "mx-auto grid w-full max-w-6xl grid-cols-2 gap-3 px-4 pb-3 pt-3 md:gap-4";
+          const gridCls = "mx-auto flex w-full max-w-6xl flex-wrap items-stretch gap-4 px-4 pb-3 pt-3";
           const FIRST = 4; const shown = (list, k) => (moreOpen[k] ? list : list.slice(0, FIRST));
-          const MoreBtn = ({ k, total }) => (total > FIRST ? <button type="button" onClick={() => setMoreOpen((m) => ({ ...m, [k]: !m[k] }))} aria-expanded={!!moreOpen[k]} className="col-span-2 flex items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-blue-700 bg-blue-50 py-3 text-sm font-extrabold text-blue-800">{moreOpen[k] ? "Show less" : `+ More (${total - FIRST})`}</button> : null);
-          const cardCls = (n, kind) => `relative block h-72 w-full overflow-hidden rounded-2xl bg-gradient-to-br text-left md:h-80 ${DEST_BG[n] || WEEKEND_BG[kind] || "from-sky-400 to-blue-900"}`;
+          const MoreBtn = ({ k, total }) => (total > FIRST ? <button type="button" onClick={() => setMoreOpen((m) => ({ ...m, [k]: !m[k] }))} aria-expanded={!!moreOpen[k]} aria-label={moreOpen[k] ? "Show fewer" : `Show ${total - FIRST} more`} className="inline-flex items-center gap-1 self-center rounded-full border border-blue-700 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 shadow-sm">{moreOpen[k] ? "Show less" : "+ More"}</button> : null);
+          const pv360 = (d, e) => { e.stopPropagation(); setImmersive({ title: d.name, photos: [], loading: true }); destPhotos(d.name).then((photos) => setImmersive({ title: d.name, photos, labels: wikiTitlesOf(d.name).map((t) => t.replace(/_/g, " ").replace(/,.*/, "")) })); };
+          const cardShell = (d, onOpen, children) => (<div key={d.name} role="button" tabIndex={0} data-dest-card={d.name} onClick={onOpen} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen())} className={cardCls(d.name, d.kind)}>{children}
+            <button type="button" onClick={(e) => pv360(d, e)} aria-label={`Try ${d.name} in 360, AR and VR`} className="absolute right-3 top-12 z-10 flex items-center gap-1 rounded-full bg-white/90 px-2.5 py-1 text-[10px] font-extrabold text-blue-900 shadow"><Orbit size={12} />360° / AR / VR</button></div>);
+          const cardCls = (n, kind) => `relative block h-72 w-[calc(50%-0.5rem)] cursor-pointer overflow-hidden rounded-2xl bg-gradient-to-br text-left md:h-80 md:w-[calc(33.333%-0.75rem)] lg:w-[calc(25%-0.75rem)] ${DEST_BG[n] || WEEKEND_BG[kind] || "from-sky-400 to-blue-900"}`;
           return (<>
             <div className="mx-auto w-full max-w-6xl px-4 pt-6"><h2 className="text-xl font-extrabold text-slate-900">Trending Destinations</h2><p className="text-sm text-slate-500">Your next great Indian escape. Fares are estimates from {originCity}.</p></div>
             <div className={gridCls}>
               {shown(trending, "trending").map((d) => (
-                <button key={d.name} type="button" onClick={() => openStays(d.name)} className={cardCls(d.name, d.kind)}>
-                  <Scenic kind={SCENIC_OF[imgs[d.name]?.sub] || d.kind} /><PhotoImg src={imgs[d.name]?.imgs} alt={d.name} />
+                cardShell(d, () => openStays(d.name), <>
+                  <DestPhoto name={d.name} titles={wikiTitlesOf(d.name)} />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-transparent" />
                   <span className="absolute left-3 top-3 rounded-full bg-white/20 px-3 py-1 text-[10px] font-extrabold tracking-wide text-white ring-1 ring-white/50 backdrop-blur">{d.nights} NIGHTS</span>
                   <div className="absolute inset-x-3 bottom-3 text-white">
@@ -2563,8 +2649,7 @@ Return ONLY valid JSON matching this exact schema:
                     <div className="mt-2 flex flex-wrap items-center gap-1.5"><span className="inline-block rounded-full bg-white/20 px-2.5 py-1 text-[11px] font-bold ring-1 ring-white/40 backdrop-blur">{d.fare.label}</span>
                       {fitsDest(d.fare.label, budget) && <span className="inline-block rounded-full bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-white">Fits budget</span>}</div>
                     <span className="mt-2 flex w-full items-center justify-center gap-1 rounded-xl bg-white py-1.5 text-xs font-extrabold text-blue-800 md:py-2 md:text-sm">Explore stays <ChevronRight size={16} /></span>
-                  </div>
-                </button>))}
+                  </div></>)))}
               <MoreBtn k="trending" total={trending.length} />
             </div>
             <div className="mx-auto w-full max-w-6xl px-4 pt-6">
@@ -2574,8 +2659,8 @@ Return ONLY valid JSON matching this exact schema:
             {weekend.length === 0 && <p className="mx-auto w-full max-w-6xl px-4 py-4 text-sm text-slate-600">No curated getaways within 300 km of {originCity} yet. Try Trending Destinations above, or search any place.</p>}
             <div className={gridCls}>
               {shown(weekend, "weekend").map((d) => (
-                <button key={d.name} type="button" onClick={() => { setDest(d.name); go("plan"); }} className={cardCls(d.name, d.kind)}>
-                  <Scenic kind={SCENIC_OF[imgs[d.name]?.sub] || d.kind} /><PhotoImg src={imgs[d.name]?.imgs} alt={d.name} />
+                cardShell(d, () => { setDest(d.name); go("plan"); }, <>
+                  <DestPhoto name={d.name} titles={wikiTitlesOf(d.name)} />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-transparent" />
                   <span className="absolute left-3 top-3 rounded-full bg-white/20 px-3 py-1 text-[10px] font-extrabold tracking-wide text-white ring-1 ring-white/50 backdrop-blur">{d.nights} {d.nights > 1 ? "NIGHTS" : "NIGHT"}</span>
                   <span className="absolute right-3 top-3 rounded-full bg-black/55 px-2.5 py-1 text-[10px] font-extrabold text-white backdrop-blur">{d.rk} km · ~{Math.max(1, Math.round(d.rk / (d.ghat ? 40 : 50)))}h</span>
@@ -2585,8 +2670,7 @@ Return ONLY valid JSON matching this exact schema:
                     <div className="mt-2 flex flex-wrap items-center gap-1.5"><span className="inline-block rounded-full bg-white/20 px-2.5 py-1 text-[11px] font-bold ring-1 ring-white/40 backdrop-blur">{d.fare.label}</span>
                       {fitsDest(d.fare.label, budget) && <span className="inline-block rounded-full bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-white">Fits budget</span>}</div>
                     <span className="mt-2 flex w-full items-center justify-center gap-1 rounded-xl bg-white py-1.5 text-xs font-extrabold text-blue-800 md:py-2 md:text-sm">Plan this trip <ChevronRight size={16} /></span>
-                  </div>
-                </button>))}
+                  </div></>)))}
               <MoreBtn k="weekend" total={weekend.length} />
             </div>
           </>);
@@ -2687,9 +2771,11 @@ Return ONLY valid JSON matching this exact schema:
   };
 
   S.plan = () => (
-    <div className="pb-48">
+    <div className="flex min-h-screen flex-col justify-between pb-28">
       <Bar title="Plan New Trip" onBack={back} right={<button onClick={() => { setWish(""); setDest(""); setBudget(""); }} className="text-sm font-bold text-blue-700">Reset</button>} />
-      <div className="space-y-3 px-4">
+      <div className="w-full flex-1 space-y-3 px-4">
+        {ResumeBanner()}
+        <div data-testid="welcome-banner" className="rounded-2xl bg-gradient-to-r from-blue-800 to-indigo-600 px-4 py-3 text-white shadow-sm"><div className="text-base font-extrabold">Welcome to Tripzy! You dream it, we make it.</div><div className="text-xs font-medium text-blue-100">Describe your trip in as much detail as you like.</div></div>
         {PickupBox()}
         <Fld label="Destination (City, Region or Multiple Stops)"><input className={inp} value={dest} onChange={(e) => setDest(e.target.value)} placeholder="Tirupati, Vizag, Goa, Ongole…" /></Fld>
         <Fld label="Dates"><button onClick={() => { setPick({ ci, co }); go("dates"); }} className={inp + " text-left"}>{dates}</button></Fld>
@@ -2698,14 +2784,19 @@ Return ONLY valid JSON matching this exact schema:
           <Fld label="Travelers"><input type="number" min="1" className={inp} value={adults} onChange={(e) => setAdults(e.target.value)} /></Fld>
           <Fld label="Total Budget (₹)"><input type="number" inputMode="numeric" min="0" className={inp} value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="e.g., 10000" /></Fld></div>
         <Fld label="What do you want to experience?" right={<button onClick={() => setWish("Plan my trip by train, I want to see Srikalahasti, Kanipakam, Vizag beach, I need stay also, I don't want return journey.")} className="font-bold text-blue-700">Try sample</button>}>
-          <div className="mt-1 rounded-xl border-2 border-blue-600 p-2"><textarea rows={3} maxLength={300} className="w-full resize-none text-[15px] text-slate-900 outline-none" value={wish} onChange={(e) => setWish(e.target.value)} />
-            <div className="flex items-center justify-between text-xs text-slate-500"><span>{wish.length} / 300</span><VoicePromptInput variant="mic" value={wish} onChange={(v) => setWish(String(v).slice(0, 300))} /></div></div></Fld>
-        <Fld label="Pace"><select className={inp} value={pace} onChange={(e) => setPace(e.target.value)}>{["Relaxed", "Balanced", "Packed"].map((x) => <option key={x}>{x}</option>)}</select></Fld>
-        <div className={`${card} flex items-center justify-between gap-3 p-3`}><div><div className="text-sm font-bold text-slate-900">One-Way Trip (No Return Journey)</div><div className="text-xs text-slate-600">Exclude return bus/train/flight & return cab.</div></div><Toggle on={oneWay || ONE_WAY_RE.test(wish)} set={setOneWay} /></div>
-        <div className={`${card} flex items-center justify-between gap-3 p-3`}><div><div className="text-sm font-bold text-slate-900">Going Home / Own Stay (No Hotel Needed)</div><div className="text-xs text-slate-600">Transit-only route, stay cost ₹0.</div></div><Toggle on={homeStay || NO_STAY_RE.test(wish)} set={setHomeStay} /></div>
+          <div className="mt-1 rounded-xl border-2 border-blue-600 p-2"><textarea rows={5} className="min-h-[120px] w-full resize-y text-[15px] leading-relaxed text-slate-900 outline-none" value={wish} onChange={(e) => setWish(e.target.value)} placeholder="Day-by-day wishes, must-see places, food, budget style, who is travelling… as long as you like." />
+            <div className="flex items-center justify-between text-xs text-slate-500"><span /><VoicePromptInput variant="mic" value={wish} onChange={(v) => setWish(String(v))} /></div></div></Fld>
+        <div className="flex flex-wrap items-center gap-2" data-testid="trip-controls">
+          {(() => { const pill = (on) => `inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold transition ${on ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 bg-white text-slate-900"}`; const ow = oneWay || ONE_WAY_RE.test(wish); const hs = homeStay || NO_STAY_RE.test(wish); return (<>
+            <button type="button" aria-pressed={ow} title="One-way trip: no return journey" onClick={() => setOneWay(!ow)} className={pill(ow)}><ArrowRight size={12} />One-Way</button>
+            <button type="button" aria-pressed={hs} title="Going home: transit only, no hotel" onClick={() => setHomeStay(!hs)} className={pill(hs)}><Home size={12} />Going Home</button>
+            <button type="button" aria-pressed={hs} title="Own stay: you already have a place to stay, stay cost is ₹0" onClick={() => setHomeStay(!hs)} className={pill(hs)}><BedDouble size={12} />Own Stay</button>
+            <button type="button" aria-pressed={byHood} title="Cluster each day's stops by neighborhood" onClick={() => setByHood(!byHood)} className={pill(byHood)}><MapPin size={12} />By neighborhood</button></>); })()}
+          <label className="ml-auto inline-flex items-center gap-1.5 text-xs font-bold text-slate-600">Pace
+            <select aria-label="Pace" className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-bold text-slate-900" value={pace} onChange={(e) => setPace(e.target.value)}>{["Relaxed", "Balanced", "Packed"].map((x) => <option key={x}>{x}</option>)}</select></label>
+        </div>
         {Number(adults) > 1 && <div><div className="text-xs font-bold text-slate-600">Travel Group</div>
           <div className="mt-1 grid grid-cols-4 gap-1.5">{["Couple", "Family", "Friends", "Student"].map((g) => (<button key={g} onClick={() => setGroup(g)} className={`rounded-full border py-2 text-xs font-semibold ${group === g ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 text-slate-900"}`}>{g}</button>))}</div></div>}
-        <div className={`${card} flex items-center justify-between p-3`}><span className="text-sm font-bold text-slate-900">Group stops by neighborhood</span><Toggle on={byHood} set={setByHood} /></div>
         <Err />
       </div>
       <div className="fixed bottom-[68px] left-1/2 z-30 w-full max-w-md md:max-w-4xl -translate-x-1/2 border-t border-slate-200 bg-white px-4 pb-2 pt-2.5 shadow-sm"><Primary onClick={build}>Build Trip →</Primary></div>
@@ -2730,9 +2821,9 @@ Return ONLY valid JSON matching this exact schema:
     <div className="flex flex-col" style={{ height: "100dvh" }}>
       <div className="flex items-center gap-2 px-3 py-3"><Round onClick={back} label="Back"><ChevronLeft size={20} /></Round><div className="flex-1 text-center"><div className="font-extrabold text-slate-900">Tripzy Assistant</div><div className="text-xs text-slate-500">{dest.split(",")[0]}</div></div><span className="w-9" /></div>
       <div className="mx-3 flex items-center justify-between rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800"><span>● Synced · {inr(trip.totalCost)} total</span><button onClick={() => { go("itinerary"); }}>View plan</button></div>
-      <div className="flex-1 space-y-2 overflow-y-auto p-3">
+      <div className="flex-1 space-y-4 overflow-y-auto px-4 py-5 leading-relaxed md:mx-auto md:w-full md:max-w-3xl">
         {chat.map((m, i) => (<div key={i}>
-          <div className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3 py-2 text-sm ${m.r === "me" ? "ml-auto bg-blue-700 text-white" : "bg-slate-100 text-slate-900 tzd-bg-slate-800 tzd-text-slate-100"}`}>{m.t}</div>
+          <div className={`max-w-[88%] whitespace-pre-wrap rounded-2xl px-4 py-3 text-[15px] leading-relaxed ${m.r === "me" ? "ml-auto bg-blue-700 text-white" : "bg-slate-100 text-slate-900 tzd-bg-slate-800 tzd-text-slate-100"}`}>{m.t}</div>
           {m.agent && (
             <div className={`${card} mt-2 space-y-2 p-3 tzd-border-slate-700 tzd-bg-slate-900`}>
               {m.agent.actions.length > 0 && <div className="flex flex-wrap gap-1.5">{m.agent.actions.map((a, k) => (<span key={k} title={a.detail} className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-extrabold text-blue-900 tzd-bg-blue-500-20 tzd-text-blue-200">{a.type.replace(/_/g, " ")}{a.target ? ` · ${a.target}` : ""}</span>))}</div>}
@@ -2765,7 +2856,7 @@ Return ONLY valid JSON matching this exact schema:
         {msg && <p className="text-xs font-semibold text-emerald-800">{msg}</p>}
         {chatBusy && <Loader2 size={18} className="animate-spin text-slate-500" />}<div ref={chatEnd} />
       </div>
-      <div className="space-y-2 border-t border-slate-200 p-3">
+      <div className="space-y-3 border-t border-slate-200 p-4 md:mx-auto md:w-full md:max-w-3xl">
         <Outline cls="!py-2.5" onClick={() => { go("itinerary"); }}>View updated plan →</Outline>
         <AgentChips onPick={(c) => sendChat(c)} busy={chatBusy} />
         <div className="flex flex-wrap gap-2">{["Suggest a cheaper hotel", "Find a hotel near the beach", "Switch to train instead"].map((c) => (<button key={c} onClick={() => sendChat(c)} className="flex-1 rounded-xl border border-slate-300 px-2 py-2 text-xs font-semibold text-slate-900">{c}</button>))}</div>
@@ -2850,14 +2941,14 @@ Return ONLY valid JSON matching this exact schema:
                         <button type="button" onClick={unfixStay} className="shrink-0 text-xs font-bold text-blue-700 underline">Change Hotel</button>
                       </div>
                     )}
-                    <div id="stay-picker" className="flex flex-row gap-3 overflow-x-auto pb-2 snap-x snap-mandatory">
+                    <div id="stay-picker" className="flex flex-row flex-nowrap items-stretch gap-4 overflow-x-auto pb-2 snap-x snap-mandatory md:flex-wrap md:overflow-visible">
                       {trip.stayOptions.map((opt, idx) => {
                         const selected = idx === (trip.selectedStayIdx || 0); const isFixed = fixed && selected; const locked = fixed && !selected;
                         return (
-                          <div key={opt.name + idx} className={`flex w-64 shrink-0 snap-start flex-col overflow-hidden rounded-2xl border-2 bg-white text-slate-900 tzd-bg-slate-900 ${isFixed ? "border-emerald-600" : selected ? "border-blue-700" : "border-slate-200"} ${locked ? "opacity-60" : ""}`}>
+                          <div key={opt.name + idx} className={`flex w-64 shrink-0 snap-start flex-col overflow-hidden rounded-2xl border-2 bg-white text-slate-900 md:w-[calc(33.333%-0.75rem)] md:shrink lg:w-[calc(25%-0.75rem)] tzd-bg-slate-900 ${isFixed ? "border-emerald-600" : selected ? "border-blue-700" : "border-slate-200"} ${locked ? "opacity-60" : ""}`}>
                             <button type="button" onClick={() => { setGalIdx(0); setInspectStay(idx); }} className="block w-full text-left" aria-label={`View room visuals of ${opt.name}`}>
-                              <Img src={stayImg(opt, idx)} kind={kindOf(opt.type + " " + opt.area)} cls="h-44 w-full">
-                                <span className="absolute left-2 top-2 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-bold text-slate-900">{opt.type}{opt.source === "serpapi" ? " · Live rate" : ""}</span>
+                              <Img src={hotelGallery(opt, idx)[0].src} kind={kindOf(opt.type + " " + opt.area)} cls="h-44 w-full">
+                                <span className="absolute left-2 top-2 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-bold text-slate-900">{opt.type}{opt.source === "serpapi" || opt.source === "hotelbeds" ? " · Live rate" : opt.est ? " · Est." : ""}</span>
                                 {isFixed && <span className="absolute right-2 top-2 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">Fixed</span>}
                                 <span className="absolute bottom-2 left-2 flex items-center gap-1 text-[11px] font-bold text-white"><Star size={12} className="fill-amber-300 text-amber-300" />{opt.stars}-star · {opt.rating}</span>
                               </Img>
@@ -2871,7 +2962,7 @@ Return ONLY valid JSON matching this exact schema:
                                 <div><div className="text-sm font-extrabold text-blue-800">{inr(opt.perNight)}<span className="text-[10px] font-bold text-slate-500">/night</span></div><div className="text-[10px] text-slate-500">{inr(opt.totalStay)} · {nights} night{nights > 1 ? "s" : ""}{rooms > 1 ? ` · ${rooms} rooms` : ""}</div></div>
                                 {!isFixed && chip(projS(idx))}
                               </div>
-                              <button type="button" onClick={() => { setGalIdx(0); setInspectStay(idx); }} className="text-xs font-bold text-blue-700 underline">View Room Visuals</button>
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><button type="button" onClick={() => { setGalIdx(0); setInspectStay(idx); }} className="text-xs font-bold text-blue-700 underline">View Room Visuals</button><button type="button" onClick={() => { const gl = hotelGallery(opt, idx); setImmersive({ title: opt.name, photos: gl.map((g) => g.src[0]), labels: gl.map((g) => g.label), panorama: opt.panorama }); }} className="inline-flex items-center gap-1 text-xs font-bold text-indigo-700"><Orbit size={12} />360° / AR / VR</button></div>
                               <button type="button" disabled={locked} onClick={() => fixStay(idx)} className={`w-full rounded-xl py-2 text-sm font-bold ${isFixed ? "bg-emerald-600 text-white" : locked ? "bg-slate-200 text-slate-500" : "bg-blue-800 text-white"}`}>
                                 {isFixed ? "Fixed ✓" : locked ? "Tap Change Hotel first" : "Select Hotel"}
                               </button>
@@ -2879,26 +2970,23 @@ Return ONLY valid JSON matching this exact schema:
                           </div>
                         );
                       })}
-                      <div className="flex w-64 shrink-0 snap-start flex-col justify-center rounded-2xl border-2 border-dashed border-blue-300 bg-blue-50/40 p-3 tzd-border-blue-500-50 tzd-bg-blue-500-10">
-                        {!customOpen ? (
-                          <button type="button" onClick={() => setCustomOpen(true)} className="flex flex-col items-center gap-1 py-6 text-sm font-extrabold text-blue-800"><span className="text-2xl leading-none">+</span>Custom Hotel<span className="text-[11px] font-medium text-slate-500">Type your own hotel name and rate</span></button>
-                        ) : (
-                          <div className="space-y-1.5">
-                            <div className="text-xs font-extrabold text-blue-800">+ Custom Hotel</div>
-                            <input className={inp} value={cName} onChange={(e) => setCName(e.target.value)} placeholder="Hotel name" />
-                            <input className={inp} value={cArea} onChange={(e) => setCArea(e.target.value)} placeholder="Area (optional)" />
-                            <input className={inp} inputMode="numeric" value={cRate} onChange={(e) => setCRate(e.target.value.replace(/\D/g, ""))} placeholder="Rate per night (₹)" />
-                            <div className="flex gap-2"><button type="button" onClick={() => setCustomOpen(false)} className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700">Cancel</button><button type="button" onClick={addCustomStay} className="flex-1 rounded-xl bg-blue-800 py-2 text-xs font-bold text-white">Add & Fix Hotel</button></div>
-                          </div>
-                        )}
-                      </div>
+                      {!customOpen && <button type="button" onClick={() => setCustomOpen(true)} data-testid="custom-hotel" className="inline-flex shrink-0 snap-start items-center gap-1 self-center whitespace-nowrap rounded-full border border-blue-700 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800">+ Custom Hotel</button>}
                     </div>
-                    <p className="text-[10px] text-slate-500">{trip.stayOptions.some((x) => x.source === "serpapi") ? "Live nightly rates and photos from Google Hotels (via SerpApi)." : trip.stayOptions.some((x) => x.source === "gemini") ? "Rates are AI estimates; room photos are representative." : "Rates are estimates; room photos are representative."} Tripzy confirms the exact property price before payment.</p>
+                    {customOpen && (
+                      <div className="space-y-1.5 rounded-2xl border border-blue-300 bg-blue-50/50 p-3">
+                        <div className="text-xs font-extrabold text-blue-800">+ Custom Hotel</div>
+                        <div className="grid gap-1.5 sm:grid-cols-3">
+                          <input className={inp} value={cName} onChange={(e) => setCName(e.target.value)} placeholder="Hotel name" />
+                          <input className={inp} value={cArea} onChange={(e) => setCArea(e.target.value)} placeholder="Area (optional)" />
+                          <input className={inp} inputMode="numeric" value={cRate} onChange={(e) => setCRate(e.target.value.replace(/\D/g, ""))} placeholder="Rate per night (₹)" /></div>
+                        <div className="flex gap-2"><button type="button" onClick={() => setCustomOpen(false)} className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700">Cancel</button><button type="button" onClick={addCustomStay} className="flex-1 rounded-xl bg-blue-800 py-2 text-xs font-bold text-white">Add & Fix Hotel</button></div>
+                      </div>)}
+                    {trip.stayOptions.some((x) => x.source === "hotelbeds" || x.source === "serpapi") && <p className="text-[10px] text-slate-500">{trip.stayOptions.some((x) => x.source === "hotelbeds") ? "Live rates from Hotelbeds, taxes included. The price is re-checked when you book." : "Live nightly rates and photos from Google Hotels (via SerpApi)."}</p>}
                     <Err />
                   </div>
                 )}
                 {inspectStay != null && !trip.noStay && trip.stayOptions?.[inspectStay] && (() => {
-                  const o = trip.stayOptions[inspectStay]; const gal = [0, 1, 2, 3].map((i) => (o.photos?.[i] ? { src: [o.photos[i], stayPhoto(STAY_PHOTO_IDS[i], 900)], thumb: [o.photos[i], stayPhoto(STAY_PHOTO_IDS[i], 240)], label: `Property photo ${i + 1}` } : { src: [stayPhoto(STAY_PHOTO_IDS[i], 900), stayPhoto(STAY_PHOTO_IDS[(i + 1) % 4], 900)], thumb: [stayPhoto(STAY_PHOTO_IDS[i], 240)], label: STAY_VIEW_LABELS[i] })); const isSel = inspectStay === (trip.selectedStayIdx || 0); const isFixedHere = fixed && isSel; const lockedHere = fixed && !isSel;
+                  const o = trip.stayOptions[inspectStay]; const gal = hotelGallery(o, inspectStay); const isSel = inspectStay === (trip.selectedStayIdx || 0); const isFixedHere = fixed && isSel; const lockedHere = fixed && !isSel;
                   return (
                     <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/60" onClick={() => setInspectStay(null)}>
                       <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4" onClick={(e) => e.stopPropagation()}>
@@ -2910,6 +2998,8 @@ Return ONLY valid JSON matching this exact schema:
                         <Img src={gal[galIdx].src} kind="backwater" cls="h-48 w-full rounded-2xl">
                           <span className="absolute bottom-2 left-3 text-sm font-bold text-white">{gal[galIdx].label}</span>
                         </Img>
+                        <button type="button" onClick={() => setImmersive({ title: o.name, photos: gal.map((g) => g.src[0]), labels: gal.map((g) => g.label), panorama: o.panorama })} data-testid="try-before-use" className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-700 to-blue-700 py-2.5 text-sm font-extrabold text-white"><Orbit size={16} />Try It Before Use — AR / VR / 360°</button>
+                        {o.panorama && <button type="button" onClick={() => setXrStay({ hotel_name: o.name, room_name: o.roomType || "Room", panorama_url: o.panorama, is_360_verified: true, photos: [] })} data-testid="partner-360" className="mt-1.5 flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-700 bg-white py-2 text-xs font-extrabold text-indigo-800">Partner 360° tour + headset VR (WebXR)</button>}
                         <div className="mt-2 grid grid-cols-4 gap-2">
                           {gal.map((g, gi) => (
                             <button key={gi} type="button" onClick={() => setGalIdx(gi)} aria-label={g.label} className={`overflow-hidden rounded-xl border-2 ${gi === galIdx ? "border-blue-700" : "border-transparent"}`}>
@@ -2926,7 +3016,7 @@ Return ONLY valid JSON matching this exact schema:
                         <div className="mt-3 text-xs font-extrabold uppercase tracking-wide text-slate-500">Amenities</div>
                         <div className="mt-1 flex flex-wrap gap-1.5">{o.amenities.map((a) => <span key={a} className="rounded-full bg-blue-50 px-2.5 py-1 text-[11px] font-bold text-blue-900">{a}</span>)}</div>
                         {o.note && <p className="mt-2 text-xs text-slate-600">{o.note}</p>}
-                        <p className="mt-1 text-[10px] text-slate-500">{o.photos?.length ? "Photos from the Google Hotels listing; any missing views are representative." : "Photos are representative of this room category."}</p>
+                        {gal.some((g) => !g.real) && <p className="mt-1 text-[10px] text-slate-500">{o.photos?.length ? "Views without a listing photo show a similar interior." : "This listing has no property photos yet, so these are interiors of a similar room."}</p>}
                         <button type="button" disabled={lockedHere} onClick={() => fixStay(inspectStay)} className={`mt-3 w-full rounded-xl py-3 font-bold ${isFixedHere ? "bg-emerald-600 text-white" : lockedHere ? "bg-slate-200 text-slate-500" : "bg-blue-800 text-white"}`}>
                           {isFixedHere ? "Fixed ✓ — Close" : lockedHere ? "Tap Change Hotel first" : "Select & Fix This Hotel"}
                         </button>
@@ -2962,8 +3052,8 @@ Return ONLY valid JSON matching this exact schema:
             })()}
             {!trip.noStay && T.days.length > 0 && (
               <div className="mt-3">
-                <p className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-slate-500 tzd-text-slate-400"><GripVertical size={14} className="shrink-0" />Hold the handle and drag a card to reorder stops or move them to another day. Times and your budget update automatically.</p>
-                <DayBoard days={T.days} labels={T.days.map((d, di) => `Day ${di + 1} · ${dlabel(new Date(ci.getTime() + di * 864e5))} · ${d.title}`)} onChange={commitDays}
+                <p className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-slate-500 tzd-text-slate-400"><GripVertical size={14} className="shrink-0" />Drag any card (mouse, or press and hold on touch) to reorder stops or move them to another day. Order, timings, transit legs and your budget update automatically.</p>
+                <DayBoard days={T.days} labels={T.days.map((d, di) => `Day ${di + 1} · ${dlabel(new Date(ci.getTime() + di * 864e5))} · ${d.title}`)} onChange={commitDays} showZones={byHood}
                   onSwap={(s, di) => askAgent(`Swap "${s.name}" on day ${di + 1} for a similar alternative nearby that fits my budget.`)} />
               </div>)}
             {RJ.length > 0 && (
@@ -3532,12 +3622,15 @@ Return ONLY valid JSON matching this exact schema:
 .tz-dark .tzd-text-slate-500{color:#64748b}
 .tz-dark .tzd-text-violet-200{color:#ddd6fe}`}</style>
       {demo && <div className="bg-amber-100 px-3 py-1 text-center text-xs font-semibold text-amber-900">Demo mode: bookings are kept on this device only</div>}
-      <main className={`${["explore", "stays", "admin"].includes(screen) ? "" : "w-full md:mx-auto md:max-w-4xl md:px-6"} ${screen === "chat" ? "" : showNav ? "pb-24" : "pb-6"}`}>{(S[screen] || S.explore)()}</main>
+      <main className={`${["explore", "stays", "admin"].includes(screen) ? "" : "w-full md:mx-auto md:max-w-4xl md:px-6"} ${screen === "chat" ? "" : "pb-0"}`}>{(S[screen] || S.explore)()}</main>
       {screen !== "admin" && screen !== "chat" && (
-        <footer className={`mx-auto flex items-center justify-center gap-3 px-4 text-[11px] text-slate-400 ${showNav ? "pb-24" : "pb-6"}`}>
+        <footer className={`mx-auto flex items-center justify-center gap-3 px-4 pt-1 text-[11px] text-slate-400 ${showNav ? "pb-20" : "pb-3"}`}>
           {admin ? (<><button type="button" onClick={() => go("admin")} className="flex items-center gap-1 font-bold text-slate-600"><Lock size={12} />Admin Desk</button><button type="button" onClick={() => doAdminSignOut()} className="flex items-center gap-1 text-slate-500"><LogOut size={12} />Sign out</button></>)
             : (<button type="button" onClick={() => setAdminModal(true)} aria-label="Admin" className="flex items-center gap-1"><Lock size={12} />Admin</button>)}
         </footer>)}
+      {immersive?.loading && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 text-sm font-bold text-white">Opening preview…</div>}
+      {immersive && !immersive.loading && Lazy(<Immersive360 title={immersive.title} photos={immersive.photos || []} labels={immersive.labels} panorama={immersive.panorama} onClose={() => setImmersive(null)} />)}
+      {xrStay && <div className="fixed inset-0 z-[85] overflow-y-auto bg-white p-4"><div className="mx-auto max-w-2xl space-y-3"><div className="flex items-center justify-between"><div className="font-extrabold text-slate-900">{xrStay.hotel_name} · 360° / VR</div><button type="button" aria-label="Close 360 tour" onClick={() => setXrStay(null)} className="rounded-full border border-slate-300 px-3 py-1.5 text-sm font-bold text-slate-800">Close</button></div>{Lazy(<RoomTour360 stay={xrStay} />)}{Lazy(<VRCanvas panoramaUrl={xrStay.panorama_url} />)}</div></div>}
       {adminModal && <AdminSignIn onClose={() => setAdminModal(false)} onSuccess={(a) => { setAdmin(a); setAdminModal(false); go("admin"); }} />}
       {scanner && <MasterScanner onClose={() => setScanner(null)} onDetect={onQrDetected} onSimulate={() => runVerify(scanner.code)} msg={scanMsg} busy={scanBusy} value={scanner.code} onPick={(c) => { setScanMsg(""); setScanner({ code: c }); }}
         options={[...new Map([booking, ...myTrips].filter(Boolean).map((x) => [x.booking_code, { code: x.booking_code, label: `${x.booking_code} · ${x.itinerary_json?.title || x.destination || ""}` }])).values()]} />}
