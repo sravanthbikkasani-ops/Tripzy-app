@@ -1,0 +1,23 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/plan.ts": { "maxDuration": 60 },
+    "api/stt.ts": { "maxDuration": 30 },
+    "api/tts.ts": { "maxDuration": 30 },
+    "api/routes.ts": { "maxDuration": 20 },
+    "api/health.ts": { "maxDuration": 10 },
+    "api/hotels/search.ts": { "maxDuration": 45 },
+    "api/hotels/checkrate.ts": { "maxDuration": 30 },
+    "api/flights/search.ts": { "maxDuration": 45 },
+    "api/trains/search.ts": { "maxDuration": 60 },
+    "api/trains/pnr.ts": { "maxDuration": 30 },
+    "api/payments/order.ts": { "maxDuration": 30 },
+    "api/payments/verify.ts": { "maxDuration": 30 },
+    "api/partner/properties.ts": { "maxDuration": 60 },
+    "api/trailer/render.ts": { "maxDuration": 10 }
+  },
+  "rewrites": [{ "source": "/((?!api/|models/|assets/).*)", "destination": "/index.html" }],
+  "headers": [
+    { "source": "/api/(.*)", "headers": [{ "key": "Cache-Control", "value": "no-store" }, { "key": "X-Content-Type-Options", "value": "nosniff" }] }
+  ]
+}
