@@ -29,7 +29,7 @@
       "maxDuration": 60
     },
     "api/trailer/render.ts": {
-      "maxDuration": 10
+      "maxDuration": 15
     },
     "api/voice.ts": {
       "maxDuration": 30
@@ -46,6 +46,14 @@
     {
       "source": "/api/tts",
       "destination": "/api/voice?type=tts"
+    },
+    {
+      "source": "/api/speech",
+      "destination": "/api/voice?type=tts"
+    },
+    {
+      "source": "/api/media/360-and-photos",
+      "destination": "/api/trailer/render?action=media"
     },
     {
       "source": "/api/payments/order",
