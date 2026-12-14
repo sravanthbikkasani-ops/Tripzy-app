@@ -1,12 +1,33 @@
-import { handle, int, isoDate, json, readJson, text } from "./_lib/http.js";
+import { HttpError, handle, int, isoDate, json, readJson, text } from "./_lib/http.js";
+import { geminiGenerate, type GeminiContent } from "./_lib/gemini.js";
 import { buildPlan } from "./_lib/planBuild.js";
-import type { PlanRequest, PlanResponse } from "../src/shared/types/tripPlan";
+import type { GenerateResponse, PlanRequest, PlanResponse } from "../src/shared/types/tripPlan";
 
 const LANGS = ["en-IN", "hi-IN", "kn-IN", "ta-IN", "te-IN"];
 
-/** POST /api/plan — Gemini structured itinerary -> TripPlan. Live fares/hotels are attached when those providers are configured. */
+const PURPOSES = ["planner", "agent", "stays", "transport"];
+const MAX_CHARS = 40_000;
+
+/** task:"generate" — the in-app planner, agent chips, stay and transport suggestions all call Gemini through here, so GEMINI_API_KEY stays on the server. */
+async function generate(b: Record<string, unknown>, req: Request): Promise<Response> {
+  // Block other websites from spending our Gemini quota from a visitor's browser (curl can still call it: add Vercel Firewall rate limits).
+  const site = req.headers.get("sec-fetch-site"); if (site && site !== "same-origin" && site !== "none") throw new HttpError(403, "This endpoint can only be used from the Tripzy app.");
+  if (!PURPOSES.includes(String(b.purpose))) throw new HttpError(400, `purpose must be one of ${PURPOSES.join(", ")}.`);
+  const raw = b.contents; if (!Array.isArray(raw) || raw.length < 1 || raw.length > 24) throw new HttpError(400, "contents must be 1-24 messages.");
+  let chars = 0;
+  const contents: GeminiContent[] = raw.map((m: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+    if (!m || (m.role !== "user" && m.role !== "model") || !Array.isArray(m.parts) || m.parts.length < 1 || m.parts.length > 4) throw new HttpError(400, "Each message needs a role (user/model) and 1-4 text parts.");
+    return { role: m.role, parts: m.parts.map((p: any) => { if (typeof p?.text !== "string") throw new HttpError(400, "Parts must be text."); chars += p.text.length; return { text: p.text }; }) }; // eslint-disable-line @typescript-eslint/no-explicit-any
+  });
+  if (chars > MAX_CHARS) throw new HttpError(413, "That request is too long for the planner.");
+  const { text: out, model } = await geminiGenerate(contents, { json: b.json === true });
+  return json({ text: out, model } satisfies GenerateResponse);
+}
+
+/** POST /api/plan — (default) Gemini structured itinerary -> TripPlan; (task:"generate") server-side Gemini proxy. Live fares/hotels are attached when those providers are configured. */
 export const POST = handle(async (req) => {
-  const b = await readJson(req, 20_000);
+  const b = await readJson(req, 120_000);
+  if (b.task === "generate") return generate(b, req);
   const body: PlanRequest = {
     prompt: text(b.prompt, "prompt", 1500, false),
     language: LANGS.includes(String(b.language)) ? (b.language as PlanRequest["language"]) : undefined,

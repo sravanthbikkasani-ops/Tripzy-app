@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   CheckRateRequest, CheckRateResponse, FlightSearchRequest, FlightSearchResponse, HotelSearchRequest, HotelSearchResponse,
-  PaymentOrderRequest, PaymentOrderResponse, PaymentVerifyRequest, PaymentVerifyResponse, PlanRequest, PlanResponse,
+  PaymentOrderRequest, PaymentOrderResponse, PaymentVerifyRequest, PaymentVerifyResponse, PlanRequest, PlanResponse, GenerateRequest, GenerateResponse,
   PnrStatus, ProviderPendingBody, RouteRequest, RouteResponse, SpeechLang, SttResponse, TrailerRenderRequest, TrailerRenderResponse,
   TrainSearchRequest, TrainSearchResponse, TtsRequest, TtsResponse, PartnerSubmissionMeta, PartnerSubmissionResponse,
 } from "../shared/types/tripPlan";
@@ -35,9 +35,9 @@ async function parse(res: Response): Promise<unknown> {
   try { return JSON.parse(text); } catch { return text; }
 }
 
-async function request<T>(path: string, init: RequestInit & { json?: unknown; signal?: AbortSignal } = {}, provider = "Tripzy backend"): Promise<T> {
+async function request<T>(path: string, init: RequestInit & { json?: unknown; signal?: AbortSignal; timeoutMs?: number } = {}, provider = "Tripzy backend"): Promise<T> {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), init.timeoutMs ?? TIMEOUT_MS);
   init.signal?.addEventListener("abort", () => ctrl.abort());
   const headers = new Headers(init.headers);
   let body = init.body;
@@ -70,7 +70,9 @@ const qs = (o: Record<string, string | number | undefined>) =>
 
 export const api = {
   /** Gemini — structured JSON itinerary */
-  plan: (body: PlanRequest, signal?: AbortSignal) => request<PlanResponse>("/api/plan", { method: "POST", json: body, signal }, "Gemini planner"),
+  plan: (body: PlanRequest, signal?: AbortSignal) => request<PlanResponse>("/api/plan", { method: "POST", json: body, signal, timeoutMs: 58_000 }, "Gemini planner"),
+  /** Gemini via the server (GEMINI_API_KEY never reaches the browser): free-form prompt in, text/JSON out. */
+  generate: (body: Omit<GenerateRequest, "task">, signal?: AbortSignal) => request<GenerateResponse>("/api/plan", { method: "POST", json: { task: "generate", ...body }, signal, timeoutMs: 58_000 }, "Gemini planner"),
   /** Sarvam AI saaras:v4 speech-to-text */
   stt: (audio: Blob, language: SpeechLang, signal?: AbortSignal) => {
     const fd = new FormData();

@@ -11,6 +11,8 @@ import { CSS } from "@dnd-kit/utilities";
 /* Tripzy Studio modules (typed contracts live in ./shared/types/tripPlan). Heavy ones (Remotion, three, model-viewer, pannellum) load on demand. */
 import VoicePromptInput from "./components/VoicePromptInput";
 import { tripToPlan } from "./utils/tripAdapter";
+import { api, ApiError, isPending } from "./services/api";
+import { fmtTime, fmtDur, nextSaturdayIso, liveTransport } from "./utils/liveSearch";
 const PlannerPage = React.lazy(() => import("./pages/PlannerPage"));
 const CheckoutPage = React.lazy(() => import("./pages/CheckoutPage"));
 const PartnerUploadPage = React.lazy(() => import("./pages/PartnerUploadPage"));
@@ -19,14 +21,11 @@ const PartnerUploadPage = React.lazy(() => import("./pages/PartnerUploadPage"));
 /* Config comes from Vite env vars (see .env.example). Nothing secret is hardcoded in this file. */
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || "";
 const SUPABASE_PUBLISHABLE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || "";
-const GEMINI_API_KEY = import.meta.env.VITE_GEMINI_API_KEY || ""; // optional: without it the offline planner is used
 const SERPAPI_KEY = import.meta.env.VITE_SERPAPI_KEY || ""; // optional: live hotel rates (Google Hotels engine); Gemini takes over automatically if SerpApi is empty or fails
 const CONCIERGE_WHATSAPP = "916281203278";
 const UPI_ID = "tripzy.pay@upi";
-const GEMINI_MODELS = ["gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
 
 /* ---------- Supabase over plain fetch ---------- */
-const HAS_GEMINI_KEY = GEMINI_API_KEY.length > 20 && !GEMINI_API_KEY.includes("PASTE_");
 let demoMode = !SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || SUPABASE_PUBLISHABLE_KEY.includes("[PASTE_");
 const demoStore = {};
 const REST = `${SUPABASE_URL}/rest/v1/trip_bookings`;
@@ -47,7 +46,14 @@ async function fetchRetry(url, init = {}, { tries = 3, base = 600, retryOn = RET
 }
 const friendlyHttp = (status) => (status === 503 || status === 502 || status === 504 ? `Tripzy's server is busy right now (HTTP ${status}). Please try again in a moment.` : status === 429 ? "Too many requests right now. Please wait a few seconds and try again." : `Server error (HTTP ${status}). Please try again.`);
 /* Short, human-readable text for any thrown error (never raw HTML or JSON) */
-const friendlyErr = (e) => { const st = e && e.status; if (st) return st === 503 || st === 429 ? "the AI is busy right now (HTTP " + st + ")" : "the AI service returned HTTP " + st; const m = String((e && e.message) || ""); return /503|overloaded|UNAVAILABLE/i.test(m) ? "the AI is busy right now (HTTP 503)" : /abort|timeout/i.test(m) ? "the AI took too long to answer" : /Missing Gemini/i.test(m) ? "no AI key is configured" : "the AI is unavailable"; };
+const friendlyErr = (e) => {
+  const st = e && e.status; const m = String((e && e.message) || "").replace(/\s+/g, " ").trim();
+  if (st === 501) return "the AI planner isn't connected on the server yet (GEMINI_API_KEY)";
+  if (st === 429) return `the AI is rate-limited right now${m ? ` (${m.slice(0, 140)})` : ""}`;
+  if (st === 0 || /abort|timed? ?out|took too long/i.test(m)) return "the AI took too long to answer";
+  if (st) return `the AI planner returned an error (HTTP ${st}${m ? `: ${m.slice(0, 160)}` : ""})`;
+  return m ? `the AI planner failed (${m.slice(0, 160)})` : "the AI planner failed";
+};
 
 /* JSONB / array columns can arrive as null, a string or an object. These helpers make sure the UI never crashes on them. */
 const arr = (x) => { if (Array.isArray(x)) return x; if (typeof x === "string" && x.trim().startsWith("[")) { try { const v = JSON.parse(x); return Array.isArray(v) ? v : []; } catch { return []; } } return []; };
@@ -198,8 +204,9 @@ const STATUS_NOTE = {
 
 /* ---------- Photos (Unsplash, with fallback) ---------- */
 const U = (id) => `https://images.unsplash.com/${id}?auto=format&fit=crop&w=900&q=80`;
-const HOTEL_IMGS = ["photo-1566073771259-6a8506099945", "photo-1520250497591-112f2f40a3f4", "photo-1571896349842-33c89424de2d", "photo-1582719508461-905c673771fd", "photo-1551882547-ff40c63fe5fa", "photo-1564501049412-61c2a3083791"].map(U);
-const stayImg = (s) => { const fb = HOTEL_IMGS[[...(s?.name || "x")].reduce((a, ch) => a + ch.charCodeAt(0), 0) % HOTEL_IMGS.length]; return s?.photo ? [s.photo, ...(Array.isArray(fb) ? fb : [fb])] : fb; };
+const HOTEL_IMGS = ["photo-1566073771259-6a8506099945", "photo-1520250497591-112f2f40a3f4", "photo-1571896349842-33c89424de2d", "photo-1582719508461-905c673771fd", "photo-1551882547-ff40c63fe5fa", "photo-1564501049412-61c2a3083791", "photo-1542314831-068cd1dbfeeb", "photo-1445019980597-93fa8acb246c", "photo-1578683010236-d716f9a3f461", "photo-1455587734955-081b22074882", "photo-1518733057094-95b53143d2a7", "photo-1496417263034-38ec4f0b665a"].map(U);
+/* idx = position in the visible list: consecutive cards walk the pool, so up to HOTEL_IMGS.length cards never share a photo (own live photo, when present, always comes first). */
+const stayImg = (s, idx = 0) => { const h = [...(s?.name || "x")].reduce((a, ch) => a + ch.charCodeAt(0), 0); const n = HOTEL_IMGS.length; const own = s?.photo || (Array.isArray(s?.photos) ? s.photos[0] : ""); const pick = [0, 1, 2].map((k) => HOTEL_IMGS[(h + idx + k * 5) % n]); return own ? [own, ...pick] : pick; };
 /* Theme-matched fallback photos (used when a spot has no photo of its own; PhotoImg falls through to the gradient if a URL fails). */
 const KIND_IMG = {
   beach: [U("photo-1512343879784-a960bf40e7f2"), U("photo-1507525428034-b723cf961d3e")],
@@ -207,6 +214,51 @@ const KIND_IMG = {
   ruins: [U("photo-1477587458883-47145ed94245"), U("photo-1561361513-2d000a50f0dc")],
   backwater: [U("photo-1602216056096-3b40cc0c9944")],
 };
+
+/* ---------- Distinct, subject-matched destination images ----------
+   Every card gets its OWN photo: imgSub() classifies a place (snow / temple / tea & coffee hills / forest / ...), assignImages() hands out photos from that category's pool
+   so no two visible cards share a URL, and each card keeps an ordered list of distinct backups for onError (PhotoImg walks it). If a category runs dry or every photo fails
+   to load, the card shows a category-accurate illustration (Scenic: snow peaks, gopuram, tea terraces, forest...) instead of repeating a generic image.
+   Snow photos are reserved for real alpine destinations: no other category borrows from "snow". Edit IMG_POOL to swap in your own verified photos. */
+const IMG_POOL = Object.fromEntries(Object.entries({
+  snow: ["photo-1626621341517-bbf3d9990a23", "photo-1486870591958-9b9d0d1dda99", "photo-1519681393784-d120267933ba", "photo-1464822759023-fed622ff2c3b", "photo-1506905925346-21bda4d32df4"],
+  forest: ["photo-1441974231531-c6227db76b6e", "photo-1448375240586-882707db888b", "photo-1473448912268-2022ce9509d8", "photo-1511497584788-876760111969"],
+  tea: ["photo-1596422846543-75c6fc197f07", "photo-1470071459604-3b5ec3a7fe05", "photo-1472214103451-9374bd1c798e", "photo-1500382017468-9049fed747ef"],
+  ghat: ["photo-1469474968028-56623f02e42e", "photo-1500530855697-b586d89ba3ee", "photo-1433086966358-54859d0ed716"],
+  lake: ["photo-1501785888041-af3ef285b470", "photo-1506744038136-46273834b3fb"],
+  palace: ["photo-1599661046289-e31897846e41", "photo-1524492412937-b28074a5d7da", "photo-1564507592333-c60657eea523", "photo-1587474260584-136574528ed5"],
+  ruins: ["photo-1477587458883-47145ed94245"],
+  temple: [], /* add verified South-Indian gopuram photo IDs here; until then temple cards show the drawn gopuram */
+  river: ["photo-1561361513-2d000a50f0dc"],
+  beach: ["photo-1512343879784-a960bf40e7f2", "photo-1507525428034-b723cf961d3e", "photo-1590050752117-238cb0fb12b1", "photo-1519046904884-53103b34b206", "photo-1473116763249-2faaef81ccda"],
+  backwater: ["photo-1602216056096-3b40cc0c9944"],
+}).map(([k, v]) => [k, v.map(U)]));
+const IMG_RELATED = { forest: ["tea", "ghat"], tea: ["ghat", "forest"], ghat: ["tea", "forest", "lake"], lake: ["ghat"], palace: ["ruins"], ruins: ["palace"], temple: [], river: ["ghat"], beach: ["backwater"], backwater: ["beach"], snow: [] };
+const SCENIC_OF = { snow: "snow", temple: "temple", forest: "forest", tea: "tea", ghat: "hills", lake: "backwater", palace: "ruins", ruins: "ruins", river: "ruins", beach: "beach", backwater: "backwater" };
+const imgSub = (d) => {
+  const n = String(d?.name || "").toLowerCase(); const t = String(d?.tagline || "").toLowerCase();
+  if (/manali|kasol|kashmir|spiti|\bleh\b|ladakh|gulmarg|auli|kedarnath|sikkim|gangtok|snow/.test(n) || /snow/.test(t)) return "snow";
+  if (/tirupati|tirumala|srisailam|ujjain|warangal|madurai|rameswaram|kanchipuram|thanjavur|srirangam|temple/.test(n)) return "temple";
+  if (/varanasi|rishikesh|haridwar/.test(n)) return "river";
+  if (/jaipur|udaipur|mysuru|mysore|agra|neemrana|jodhpur|jaisalmer/.test(n)) return "palace";
+  if (/hampi|badami|aihole/.test(n)) return "ruins";
+  if (/munnar|darjeeling|ooty|coonoor|yercaud|coorg|sakleshpur|chikmagalur|valparai|tea|coffee/.test(n)) return "tea";
+  if (/wayanad|ananthagiri|forest|jungle|nagarhole|bandipur|dandeli/.test(n)) return "forest";
+  if (/nagarjuna|dam\b/.test(n)) return "lake";
+  if (/lonavala|matheran|mahabaleshwar|yelagiri|nandi|khandala|panchgani/.test(n)) return "ghat";
+  return d?.kind === "hills" ? "ghat" : d?.kind === "ruins" ? "palace" : d?.kind || "ghat";
+};
+const nameHash = (x) => [...String(x)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
+/* items in render order -> { [name]: { sub, imgs: [primary, ...distinct backups] } }. Pass the same `prev` map for a second section to keep every URL unique across both. */
+function assignImages(items, prev = {}) {
+  const out = { ...prev }; const used = new Set(Object.values(prev).map((v) => v.imgs[0]).filter(Boolean));
+  const pools = (sub) => { const l = []; for (const k of [sub, ...(IMG_RELATED[sub] || [])]) for (const u of IMG_POOL[k] || []) if (!l.includes(u)) l.push(u); return l; };
+  const rot = (l, h) => (l.length ? l.slice(h % l.length).concat(l.slice(0, h % l.length)) : l);
+  const fresh = items.filter((d) => !out[d.name]);
+  fresh.forEach((d) => { const sub = imgSub(d); const p = rot(pools(sub), nameHash(d.name)).filter((u) => !used.has(u)); const first = p[0]; if (first) used.add(first); out[d.name] = { sub, imgs: first ? [first] : [] }; });
+  fresh.forEach((d) => { const e = out[d.name]; const mine = rot(pools(e.sub), nameHash(d.name) + 1).filter((u) => !used.has(u) && !e.imgs.includes(u)); e.imgs = [...e.imgs, ...mine.slice(0, 2)]; });
+  return out;
+}
 /* Trending destinations. lat/lng + primary mode drive the live "starting fare" (see realStartingFare). */
 const DEST = [
   { name: "Goa", nights: 3, tagline: "Beachside escape", lat: 15.4909, lng: 73.8278, mode: "Flights", kind: "beach", img: [U("photo-1512343879784-a960bf40e7f2"), U("photo-1507525428034-b723cf961d3e")] },
@@ -294,13 +346,17 @@ const verifiedOf = (b) => {
   const m = (b.live_update_note || "").match(/(?:verified|exact)[^₹\d]{0,40}₹\s*([\d,]+)/i); return m ? Number(m[1].replace(/,/g, "")) : null;
 };
 function Scenic({ kind = "beach" }) {
-  const sky = { beach: ["#7dd3fc", "#fde68a"], backwater: ["#bae6fd", "#fef3c7"], hills: ["#a5f3fc", "#d9f99d"], ruins: ["#fdba74", "#fde68a"] }[kind] || ["#7dd3fc", "#fde68a"];
+  const sky = { beach: ["#7dd3fc", "#fde68a"], backwater: ["#bae6fd", "#fef3c7"], hills: ["#a5f3fc", "#d9f99d"], ruins: ["#fdba74", "#fde68a"], snow: ["#bfdbfe", "#f1f5f9"], temple: ["#fed7aa", "#fef3c7"], forest: ["#bbf7d0", "#86efac"], tea: ["#d9f99d", "#bef264"] }[kind] || ["#7dd3fc", "#fde68a"];
   return (
     <svg viewBox="0 0 300 400" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 h-full w-full" aria-hidden="true">
       <defs><linearGradient id={`sk-${kind}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={sky[0]} /><stop offset="1" stopColor={sky[1]} /></linearGradient></defs>
       <rect width="300" height="400" fill={`url(#sk-${kind})`} /><circle cx="225" cy="95" r="26" fill="#fff7ed" opacity=".9" />
       {kind === "beach" && <><path d="M0 215 Q75 198 150 215 T300 210 V400 H0Z" fill="#0ea5b7" /><path d="M0 285 Q90 255 180 285 T300 275 V400 H0Z" fill="#fcd34d" /><path d="M70 300 Q66 230 80 190" stroke="#14532d" strokeWidth="7" fill="none" /><path d="M80 190 Q55 175 40 190 M80 190 Q105 172 125 188 M80 190 Q70 165 95 158" stroke="#15803d" strokeWidth="6" fill="none" strokeLinecap="round" /></>}
       {kind === "backwater" && <><path d="M0 240 H300 V400 H0Z" fill="#14b8a6" /><path d="M0 235 Q50 170 110 215 Q170 160 230 210 Q270 180 300 205 V245 H0Z" fill="#166534" /><path d="M95 300 H205 L190 325 H110Z" fill="#92400e" /><path d="M110 300 Q150 265 190 300Z" fill="#fbbf24" /></>}
+      {kind === "snow" && <><path d="M0 300 L70 140 L120 220 L170 110 L240 230 L300 170 V400 H0Z" fill="#e2e8f0" /><path d="M70 140 L50 185 L68 175 L82 190Z M170 110 L148 160 L168 150 L186 168Z" fill="#fff" /><path d="M0 330 Q100 290 200 330 T300 320 V400 H0Z" fill="#f8fafc" /></>}
+      {kind === "temple" && <><path d="M0 330 H300 V400 H0Z" fill="#92400e" /><path d="M85 330 V250 H215 V330Z" fill="#c2410c" /><path d="M100 250 V215 H200 V250Z" fill="#ea580c" /><path d="M112 215 V185 H188 V215Z" fill="#f97316" /><path d="M126 185 V160 H174 V185Z" fill="#fb923c" /><path d="M140 160 L150 128 L160 160Z" fill="#fdba74" /><rect x="136" y="290" width="28" height="40" fill="#431407" /></>}
+      {kind === "forest" && <><path d="M0 330 H300 V400 H0Z" fill="#14532d" />{[20, 70, 120, 175, 230, 275].map((x, i) => <path key={x} d={`M${x} ${340 - (i % 3) * 14} L${x + 28} ${210 - (i % 2) * 20} L${x + 56} ${340 - (i % 3) * 14}Z`} fill={i % 2 ? "#15803d" : "#166534"} />)}</>}
+      {kind === "tea" && <><path d="M0 230 Q120 190 300 240 V400 H0Z" fill="#65a30d" />{[270, 295, 320, 345, 370].map((y, i) => <path key={y} d={`M0 ${y} Q150 ${y - 40 + i * 4} 300 ${y - 10}`} stroke="#3f6212" strokeWidth="9" fill="none" opacity=".75" />)}</>}
       {kind === "hills" && <><path d="M0 250 Q70 170 140 230 Q210 150 300 235 V400 H0Z" fill="#4ade80" /><path d="M0 310 Q90 250 170 300 Q240 260 300 300 V400 H0Z" fill="#15803d" /></>}
       {kind === "ruins" && <><path d="M0 290 H300 V400 H0Z" fill="#b45309" /><ellipse cx="80" cy="285" rx="60" ry="42" fill="#92400e" /><ellipse cx="190" cy="295" rx="70" ry="50" fill="#a16207" /><ellipse cx="260" cy="300" rx="40" ry="32" fill="#78350f" /><path d="M120 250 V190 H150 V250Z" fill="#7c2d12" /></>}
     </svg>
@@ -358,6 +414,7 @@ function cleanStay(s, nights, rooms, area0 = "") {
     stars, perNight, totalStay, rating: Math.round(rating * 10) / 10, roomType: String(s?.roomType || "Standard Room"),
     amenities: amenities.length ? amenities : ["Free Wi-Fi", "AC Room", "24h Reception"], note: scrub(s?.note || "Clean rooms, verified location"), custom: !!s?.custom,
     photos: (Array.isArray(s?.photos) ? s.photos : []).map(String).filter((u) => /^https:\/\//.test(u)).slice(0, 6), source: String(s?.source || ""), reviews: Math.max(0, Math.round(Number(s?.reviews) || 0)),
+    ...(s?.rateKey ? { rateKey: String(s.rateKey), hotelCode: String(s.hotelCode || ""), liveTotal: Math.round(Number(s.liveTotal) || 0) } : {}),
   };
 }
 /* Well-known properties for offline planning: [name, area, type, stars, ₹ per room per night (estimate), rating, room category, amenities] */
@@ -767,41 +824,19 @@ function sampleTransport(mode, from, to) {
 /* ---------- Helpers ---------- */
 const inr = (n) => "₹" + Number(n || 0).toLocaleString("en-IN");
 const LS_KEY = "tripzy_booking_code";
-const fmtTime = (iso) => (iso ? new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" }) : "");
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const dlabel = (d) => `${d.getDate()} ${MON[d.getMonth()]}`;
 
-async function gemini(contents, { json = false, timeout = 45000 } = {}) {
-  if (!HAS_GEMINI_KEY) throw new Error("Missing Gemini API key");
-  let lastErr = new HttpErr("Gemini request failed", 0);
-  for (const model of GEMINI_MODELS) {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), timeout);
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
-      const body = { contents };
-      if (json) body.generationConfig = { responseMimeType: "application/json" };
-      /* 503 "model is overloaded" is usually gone within seconds: retry this model twice, then try the next model */
-      const r = await fetchRetry(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ctrl.signal }, { tries: 3, base: 800, retryOn: [429, 500, 502, 503, 504] });
-      if (!r.ok) {
-        const errTxt = await r.text();
-        lastErr = new HttpErr(`Gemini (${model}) HTTP ${r.status}: ${errTxt.slice(0, 120)}`, r.status);
-        if (r.status === 404 || RETRY_STATUS.includes(r.status)) continue;
-        throw lastErr;
-      }
-      const d = await r.json();
-      const txt = d.candidates?.[0]?.content?.parts?.map((p) => p.text).join("") || "";
-      if (!txt) { lastErr = new HttpErr(`Gemini (${model}) returned an empty answer`, 503); continue; }
-      return txt;
-    } catch (e) {
-      lastErr = e;
-      if (e instanceof HttpErr && !RETRY_STATUS.includes(e.status) && e.status !== 404) throw e;
-      if (!(e instanceof HttpErr) && e?.name !== "AbortError" && !(e instanceof TypeError)) throw e;
-    } finally {
-      clearTimeout(t);
-    }
+/* All Gemini calls go through POST /api/plan (GEMINI_API_KEY lives on the server, never in the browser). Real server errors keep their message and status. */
+async function gemini(contents, { json = false, purpose = "planner" } = {}) {
+  try {
+    const r = await api.generate({ purpose, contents, json });
+    return r.text;
+  } catch (e) {
+    if (isPending(e)) throw new HttpErr(e.message || "AI planner is not connected on the server", 501);
+    if (e instanceof ApiError) throw new HttpErr(e.message, e.status);
+    throw e;
   }
-  throw lastErr;
 }
 
 const getPosition = () => new Promise((res, rej) => {
@@ -867,8 +902,11 @@ function geoCode(q0) {
   };
   const p = geoChain.then(run, run); geoChain = p.catch(() => null); return p;
 }
+let routesDown = false; /* set once /api/routes reports "not configured", so we stop asking for this session */
 /* OSRM public demo server: road distance & time between two points */
 async function osrmLeg(a, b) {
+  /* Primary: our own /api/routes (Geoapify, GEOAPIFY_API_KEY on the server). If it is not configured or fails, fall back to the public OSRM demo server (still real road data). */
+  if (!routesDown) try { const r = await api.routes({ from: { lat: a.lat, lng: a.lng }, to: { lat: b.lat, lng: b.lng }, mode: "drive" }); if (r?.route?.distance_km > 0) return { km: r.route.distance_km, mins: r.route.duration_min }; } catch (e) { if (isPending(e)) routesDown = true; else console.warn("Tripzy: /api/routes failed, using OSRM:", e?.message); }
   const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 12000);
   try {
     const r = await (await fetchRetry(`https://router.project-osrm.org/route/v1/driving/${a.lng},${a.lat};${b.lng},${b.lat}?overview=false&steps=false`, { signal: ctrl.signal }, { tries: 2, base: 700, retryOn: [429, 502, 503, 504] })).json();
@@ -881,6 +919,7 @@ const fmtLeg = (l) => (l ? `${l.km >= 10 ? Math.round(l.km) : l.km.toFixed(1)} k
 /* ---------- Hybrid hotel data: SerpApi (Google Hotels, live INR rates) first, Gemini AI as automatic fallback ---------- */
 const serp = { until: 0, why: "" };
 const hotelCache = new Map();
+const istTomorrowIso = () => new Date(Date.now() + 5.5 * 36e5 + 864e5).toISOString().slice(0, 10);
 const isoDay = (d) => { const x = new Date(d); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; };
 async function serpHotels({ dest, ci, nights, pax, pageToken, student }) {
   const tomorrow = new Date(Date.now() + 864e5); tomorrow.setHours(0, 0, 0, 0);
@@ -931,8 +970,26 @@ async function geminiHotels({ dest, nights, rooms, maxPN = 0, exclude = [], stud
 async function fetchHotels({ dest, ci, nights, pax, rooms, maxPN = 0, exclude = [], pageToken = "", student = false }) {
   const short = String(dest).split(",")[0].trim(); const key = `${short}|${isoDay(ci || new Date())}|${nights}|${pax}|${pageToken}|${exclude.length}|${student ? "s" : ""}`;
   const hit = hotelCache.get(key); if (hit && Date.now() - hit.at < 30 * 60e3) return hit.v;
-  const seen = new Set(exclude.map((x) => x.toLowerCase())); let out = null;
-  if (SERPAPI_KEY && Date.now() >= serp.until && (!exclude.length || pageToken)) {
+  const seen = new Set(exclude.map((x) => x.toLowerCase())); let out = null; let liveNote = null;
+  /* 1) Hotelbeds through /api/hotels/search (HOTELBEDS_* + GEOAPIFY_API_KEY live on the server). Real errors are reported, never hidden. */
+  if (!exclude.length) {
+    try {
+      const tmr = istTomorrowIso(); const inD = isoDay(ci || new Date()); const checkin = inD < tmr ? tmr : inD;
+      const nn = Math.max(1, Math.round(nights) || 1); const checkout = new Date(Date.parse(`${checkin}T00:00:00Z`) + nn * 864e5).toISOString().slice(0, 10);
+      const rr = Math.max(1, Math.min(Number(rooms) || 1, Number(pax) || 1));
+      const r = await api.hotelsSearch({ destination: String(dest), checkin, checkout, adults: Math.max(1, Math.min(20, Number(pax) || 1)), rooms: rr });
+      const list = (r.offers || []).filter((o) => o.rates?.length).map((o) => {
+        const rate = o.rates[0];
+        return cleanStay({ name: o.name, area: o.area || short, type: "Hotel", stars: o.stars, rating: o.rating || 0, perNight: Math.round(rate.total / nn / rr), liveTotal: rate.total, roomType: rate.room_name, amenities: [rate.board].filter(Boolean),
+          photos: (o.photos || []).map((p) => p.url), note: `Live rate from Hotelbeds · ${rate.board}`, source: "hotelbeds", rateKey: rate.rate_key, hotelCode: o.hotel_code }, nights, rooms, short);
+      }).filter((x) => x.name && x.perNight > 0 && !seen.has(x.name.toLowerCase()));
+      if (list.length) out = { list, source: "hotelbeds", next: "" };
+      else liveNote = { kind: "info", text: `Hotelbeds has no available rooms near ${short} for these dates. Showing other sources below.` };
+    } catch (e) {
+      liveNote = isPending(e) ? { kind: "pending", text: `Live Hotelbeds search isn't connected on the server yet (${e.message}). Showing estimates below.` } : { kind: "error", text: `Live hotel search failed: ${e?.message || "unknown error"}${e?.status ? ` (HTTP ${e.status})` : ""}. Showing estimates below.` };
+    }
+  }
+  if (!out && SERPAPI_KEY && Date.now() >= serp.until && (!exclude.length || pageToken)) {
     try {
       const r = await serpHotels({ dest, ci, nights, pax, pageToken, student });
       const list = r.list.map((x) => cleanStay(x, nights, rooms, short)).filter((x) => !seen.has(x.name.toLowerCase()));
@@ -944,7 +1001,8 @@ async function fetchHotels({ dest, ci, nights, pax, rooms, maxPN = 0, exclude = 
     try { out = { list: await geminiHotels({ dest, nights, rooms, maxPN, exclude, student }), source: "gemini", next: "" }; }
     catch (e) { console.warn("Tripzy: Gemini hotels unavailable, using built-in list:", e?.message); out = { list: makeStays(short, nights, rooms, 1, maxPN, student).map((x) => ({ ...x, source: "offline" })).filter((x) => !seen.has(x.name.toLowerCase())), source: "offline", next: "" }; }
   }
-  if (out.source !== "offline") hotelCache.set(key, { at: Date.now(), v: out });
+  if (liveNote) out = { ...out, liveNote };
+  if (out.source !== "offline" && !(liveNote && liveNote.kind === "error")) hotelCache.set(key, { at: Date.now(), v: out });
   return out;
 }
 
@@ -1452,7 +1510,6 @@ function sampleTrip(dest, pickup, nights = 3, o = {}) {
   const finish = (t) => {
     const priced = priceTrip(t);
     if (B) notes.push(priced.totalCost <= B ? `Planned within your ${inr(B)} budget (est. ${inr(priced.totalCost)}).` : `Cheapest plan for ${pax} traveler${pax > 1 ? "s" : ""} is about ${inr(priced.totalCost)}, above your ${inr(B)} budget. Try fewer travelers${noStay ? "" : ", fewer nights, or a home stay"}.`);
-    if (!HAS_GEMINI_KEY) notes.push("Using the offline planner: set VITE_GEMINI_API_KEY for live AI routing.");
     return { ...priced, note: notes.join(" ") };
   };
   const common = { subtitle: short, avgTransit: noStay ? "20 min" : "25 min", mode: chosenTr.mode, oneWay, noStay, transfer, boardingPoint: chosenTr.boardingPoint, destDropPoint: chosenTr.destDropPoint, transportOptions: options, selectedTransportIdx, returnJourney: lg.ret, nights, rooms };
@@ -1696,6 +1753,98 @@ function LegList({ ids, onReorder, labelOf, render }) {
     </DndContext>
   );
 }
+
+/* ---------- AI Trip Concierge & Readiness Briefing (shown only AFTER the trip is finalized) ----------
+   What to carry / what not to carry / safety & local rules / step-by-step timeline. The AI (via /api/plan) tailors it to destination, dates and transport;
+   emergency numbers and the mode-based restricted-items baseline are fixed facts (never AI-invented), so the briefing is useful even if the AI call fails. */
+const EMERGENCY = [["National emergency", "112"], ["Police", "100"], ["Ambulance", "108"], ["Fire", "101"], ["Women helpline", "1091"], ["Tourist helpline (24x7)", "1363"], ["Railway helpline", "139"]];
+const RESTRICTED = {
+  Flights: [["Power banks & spare lithium batteries in checked bags", "Keep them in your cabin bag; airlines do not allow them in the hold."], ["Liquids, gels & aerosols over 100 ml in cabin bag", "Pack larger bottles in checked baggage."], ["Knives, scissors, razor blades, tools in cabin bag", "Sharp objects go in checked baggage only."], ["Lighters, matches, flammable liquids, gas, fireworks", "Prohibited on aircraft."]],
+  Trains: [["Petrol, kerosene, gas cylinders, matches, fireworks, acids", "Inflammable, explosive and corrosive goods are prohibited on trains."], ["Leaking or loosely packed food and liquids", "Pack in sealed boxes to avoid spills in shared coaches."]],
+  Buses: [["Flammables, fireworks and strong-smelling goods", "Not allowed on buses; bulky items may need to go in the luggage hold."]],
+  Cabs: [["Fragile items loose in the boot", "Keep valuables and documents with you, not in the boot."]],
+};
+const mondayName = (d) => ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][d.getMonth()];
+function baseBriefing({ dest, start, end, nights, modes, stops }) {
+  const short = String(dest || "your destination").split(",")[0]; const m = start instanceof Date && !isNaN(start) ? start.getMonth() : new Date().getMonth(); const season = m >= 5 && m <= 8 ? "monsoon" : m >= 2 && m <= 4 ? "hot" : "cool";
+  const hills = /manali|kasol|kashmir|spiti|leh|ladakh|darjeeling|munnar|ooty|coorg|shimla|nainital|mussoorie|yelagiri|wayanad|hill/i.test(short); const snow = /manali|kasol|kashmir|spiti|leh|ladakh|gulmarg|auli/i.test(short) && (m >= 10 || m <= 2);
+  const temple = /tirupati|varanasi|rishikesh|ujjain|srisailam|madurai|rameswaram|puri|ayodhya|temple/i.test(short); const beach = /goa|gokarna|pondicherry|alibaug|mahabalipuram|kovalam|andaman|varkala|beach/i.test(short);
+  const carry = [["Government photo ID for every traveler", "Needed at check-in, hotels and often at the station or airport."], ["Printed or offline copy of your Tripzy booking code and QR", "Works even without network."], ["Phone, charger and power bank", "Keep the power bank in your cabin bag."], ["Basic medicines, ORS and sanitiser", "Carry prescriptions with the original strips."], ["Reusable water bottle", "Refill instead of buying plastic."], ["Comfortable walking shoes", "Most itineraries involve a lot of walking."]];
+  if (season === "monsoon") carry.push(["Light rain jacket / compact umbrella", `Rain is likely around ${mondayName(start || new Date())}.`], ["Quick-dry clothes and a waterproof pouch", "Protect phone, tickets and documents."]); else if (season === "hot") carry.push(["Sunscreen, cap and sunglasses", "Midday heat can be intense."], ["Light cotton clothes and an electrolyte sachet", "Stay hydrated."]); else carry.push(["A light jacket or shawl", "Mornings and evenings can be cool."]);
+  if (hills) carry.push(["Warm layer and a windcheater", "Hill weather changes quickly."], ["Motion-sickness tablets", "Ghat roads are winding."]);
+  if (snow) carry.push(["Heavy woollens, thermals, gloves and snow-grip shoes", "Sub-zero temperatures are likely."], ["Lip balm and moisturiser", "Dry cold air."]);
+  if (beach) carry.push(["Swimwear, flip-flops and a quick-dry towel", "Beach and water activities."], ["Reef-safe sunscreen", "Strong coastal sun."]);
+  if (temple) carry.push(["Modest clothing covering shoulders and knees", "Required at most temples."], ["Socks or easy-to-remove footwear", "Shoes come off at the entrance."]);
+  const notCarry = []; for (const md of modes) for (const [item, why] of RESTRICTED[md] || []) notCarry.push({ item, why });
+  notCarry.push({ item: "Original documents you won't need (keep photocopies instead)", why: "Lowers the damage if a bag is lost." }, { item: "Large amounts of cash and unnecessary jewellery", why: "Carry what you need; use UPI or cards." }, { item: "Single-use plastic and drones without permission", why: "Plastic is banned in many protected areas and drone use needs permission in India." });
+  if (temple) notCarry.push({ item: "Leather items and large bags", why: "Often not allowed inside temples; check the temple's own rules." });
+  const safety = [`Share your live plan and Tripzy booking code with one trusted person at home.`, "Use metered or pre-paid taxis and app-based cabs; avoid unmarked vehicles at night.", "Never share OTPs, card PINs or UPI PINs with anyone, including people claiming to be staff.", "Keep valuables in a zipped cross-body bag; watch bags in crowds, stations and markets."];
+  if (hills) safety.push("Avoid driving ghat roads after dark and in heavy rain; follow local road-closure advisories.");
+  if (beach) safety.push("Swim only where lifeguards are present and obey red-flag warnings.");
+  if (season === "monsoon") safety.push("Keep to marked trails; avoid waterfalls, rivers and viewpoints during heavy rain.");
+  if (season === "hot") safety.push("Avoid long outdoor activity between noon and 4 pm; drink water regularly.");
+  if (temple) safety.push("Follow temple dress code and queue rules; photography may be restricted inside.");
+  safety.push("Photograph people only after asking, and respect local customs and signage.");
+  const tl = []; const dayOf = (k) => { const d = new Date((start instanceof Date && !isNaN(start) ? start : new Date()).getTime() + k * 864e5); return dlabel(d); };
+  const lead = modes.includes("Flights") ? "Reach the airport about 2 hours before departure and keep your ID ready." : modes.includes("Trains") ? "Reach the station about 45 minutes early; check your coach and platform on the board." : modes.includes("Buses") ? "Be at the boarding point 30 minutes early; confirm the bus number with the operator." : "Be ready at your pickup point 10 minutes before the pickup time.";
+  tl.push({ when: "1-2 days before", title: "Get ready", detail: "Confirm your booking details, download your tickets and QR offline, charge devices, and pack using the checklist above." });
+  tl.push({ when: `Departure · ${dayOf(0)}`, title: "Leave for the journey", detail: lead });
+  tl.push({ when: `Arrival · ${dayOf(0)}`, title: `Arrive in ${short}`, detail: "Take a pre-paid or app cab to your stay; hotel check-in is usually after noon, so ask the front desk to hold bags if you arrive early." });
+  (stops || []).slice(0, 6).forEach((st, i) => tl.push({ when: `Day ${i + 1} · ${dayOf(i)}`, title: st.title, detail: st.detail }));
+  tl.push({ when: `Return · ${end instanceof Date && !isNaN(end) ? dlabel(end) : dayOf(Math.max(1, nights || 1))}`, title: "Check out and head back", detail: "Check out by the stated time, do a room sweep for chargers and documents, and leave early for your return transport." });
+  return { carry, notCarry, safety, timeline: tl };
+}
+const parseBriefJson = (t) => { const j = JSON.parse(String(t).replace(/```json|```/g, "").trim()); return j && typeof j === "object" ? j : {}; };
+const dedupeBy = (l, f) => { const seen = new Set(); return l.filter((x) => { const k = f(x).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }); };
+function ReadinessBriefing({ id, dest, start, end, nights, pax, modes, stops, notes }) {
+  const sig = `${dest}|${start instanceof Date ? isoDay(start) : start}|${end instanceof Date ? isoDay(end) : end}|${(modes || []).join(",")}|${pax}`; const key = `tzbrief_${id}`;
+  const [data, setData] = useState(() => { const c = lsGet(key, null); return c && c.sig === sig ? c.data : null; }); const [busy, setBusy] = useState(false); const [err, setErr] = useState(""); const [ticked, setTicked] = useState(() => lsGet(`${key}_ticks`, {}));
+  const base = React.useMemo(() => baseBriefing({ dest, start, end, nights, modes: modes || [], stops }), [sig]); // eslint-disable-line
+  const run = async (force) => {
+    if (busy || (data && !force)) return; setBusy(true); setErr("");
+    const short = String(dest).split(",")[0]; const fmt = (d) => (d instanceof Date && !isNaN(d) ? isoDay(d) : String(d || ""));
+    const prompt = `You are Tripzy's AI Trip Concierge for India. The trip is FINALIZED. Build a readiness briefing for: destination ${dest}; dates ${fmt(start)} to ${fmt(end)} (${nights || 1} night(s)); ${pax || 1} traveler(s); transport: ${(modes || []).join(", ") || "not specified"}; planned stops: ${(stops || []).map((x) => x.title).join("; ") || "not specified"}. Use the real season and weather for that month in that place.\nReturn ONLY JSON: {"carry":[{"item":string,"why":string}] (8-12 items tailored to weather and activities),"not_carry":[{"item":string,"why":string}] (5-8 items restricted or unwise for these transport modes and this destination; do not invent legal claims),"safety":[string] (5-8 local rules, scams, health and safety points for ${short}),"timeline":[{"when":string,"title":string,"detail":string}] (departure-to-return: pre-trip, departure with check-in/boarding reminders, arrival, each day, return)}. Do not include phone numbers. Plain text, no markdown.`;
+    try {
+      const raw = await gemini([{ role: "user", parts: [{ text: prompt }] }], { json: true, purpose: "agent" }); const j = parseBriefJson(raw);
+      const pickL = (a, f) => (Array.isArray(a) ? a.map(f).filter(Boolean) : []);
+      const ai = { carry: pickL(j.carry, (x) => (x && x.item ? { item: String(x.item).slice(0, 90), why: String(x.why || "").slice(0, 140) } : null)), notCarry: pickL(j.not_carry, (x) => (x && x.item ? { item: String(x.item).slice(0, 110), why: String(x.why || "").slice(0, 160) } : null)), safety: pickL(j.safety, (x) => (x ? String(x).slice(0, 200) : null)), timeline: pickL(j.timeline, (x) => (x && x.title ? { when: String(x.when || "").slice(0, 40), title: String(x.title).slice(0, 80), detail: String(x.detail || "").slice(0, 220) } : null)) };
+      if (!ai.carry.length && !ai.timeline.length) throw new Error("The AI returned an empty briefing.");
+      const merged = { ai: true, carry: dedupeBy([...ai.carry, ...base.carry.map(([item, why]) => ({ item, why }))], (x) => x.item).slice(0, 16), notCarry: dedupeBy([...base.notCarry, ...ai.notCarry], (x) => x.item).slice(0, 14), safety: dedupeBy([...ai.safety, ...base.safety], (x) => x).slice(0, 12), timeline: ai.timeline.length >= 4 ? ai.timeline : base.timeline };
+      setData(merged); lsSet(key, { sig, data: merged });
+    } catch (e) { setErr(friendlyErr(e)); }
+    setBusy(false);
+  };
+  useEffect(() => { run(false); /* eslint-disable-next-line */ }, [sig]);
+  const view = data || { ai: false, carry: base.carry.map(([item, why]) => ({ item, why })), notCarry: base.notCarry, safety: base.safety, timeline: base.timeline };
+  const tick = (k) => setTicked((t) => { const n = { ...t, [k]: !t[k] }; lsSet(`${key}_ticks`, n); return n; });
+  const H = ({ children }) => <div className="mt-3 text-xs font-extrabold uppercase tracking-wide text-blue-800 tzd-text-blue-300">{children}</div>;
+  const done = view.carry.filter((x) => ticked[x.item]).length;
+  return (
+    <div className={`${card} space-y-1 p-4 tzd-border-slate-700 tzd-bg-slate-900`} data-testid="readiness-briefing">
+      <div className="flex items-center justify-between gap-2"><div className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900"><Sparkles size={16} className="text-blue-700" />AI Trip Concierge &amp; Readiness Briefing</div>
+        <button type="button" onClick={() => run(true)} disabled={busy} className="rounded-lg border border-blue-700 px-2 py-1 text-[11px] font-bold text-blue-800 disabled:opacity-50">{busy ? "Preparing…" : data ? "Refresh" : "Retry AI"}</button></div>
+      <p className="text-xs text-slate-600">Tailored to {String(dest).split(",")[0]}, your dates and {(modes || []).join(" + ") || "your transport"}.</p>
+      {busy && !data && <p className="text-xs font-semibold text-blue-800">Your concierge is preparing the AI briefing… showing the standard one meanwhile.</p>}
+      {err && <p className="rounded-lg bg-amber-100 px-3 py-2 text-xs font-semibold text-amber-900">The AI concierge couldn't tailor this briefing: {err}. Showing the standard briefing for your trip instead.</p>}
+      <H>What to carry · {done}/{view.carry.length} packed</H>
+      <ul className="space-y-1">{view.carry.map((x) => (<li key={x.item}><label className="flex items-start gap-2 text-sm font-semibold text-slate-900"><input type="checkbox" checked={!!ticked[x.item]} onChange={() => tick(x.item)} className="mt-1 h-4 w-4 shrink-0 accent-blue-700" /><span className={ticked[x.item] ? "line-through opacity-60" : ""}>{x.item}{x.why && <span className="block text-xs font-normal text-slate-600">{x.why}</span>}</span></label></li>))}</ul>
+      <H>What not to carry</H>
+      <ul className="space-y-1">{view.notCarry.map((x) => (<li key={x.item} className="rounded-lg bg-red-50 px-3 py-1.5 text-sm text-red-900 tzd-bg-red-500-15 tzd-text-red-200"><span className="font-bold">{x.item}</span>{x.why && <span className="block text-xs">{x.why}</span>}</li>))}</ul>
+      <p className="text-[11px] text-slate-500">Rules change. Confirm the latest baggage and prohibited-item rules with your airline, IRCTC or operator before you travel.</p>
+      <H>Safety guidelines &amp; local rules</H>
+      <ul className="list-disc space-y-1 pl-5 text-sm text-slate-900">{view.safety.map((x) => <li key={x}>{x}</li>)}</ul>
+      <H>Step-by-step: departure to return</H>
+      <ol className="space-y-2">{view.timeline.map((x, i) => (<li key={i} className="flex gap-3"><span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs font-extrabold text-white">{i + 1}</span><span className="text-sm text-slate-900"><span className="block text-[11px] font-bold uppercase tracking-wide text-slate-500">{x.when}</span><span className="font-bold">{x.title}</span>{x.detail && <span className="block text-xs text-slate-600">{x.detail}</span>}</span></li>))}</ol>
+      <H>Emergency contacts</H>
+      <div className="grid grid-cols-2 gap-2">{EMERGENCY.map(([l, n]) => (<a key={l} href={`tel:${n}`} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900"><span className="block text-slate-600">{l}</span><span className="text-base font-extrabold text-blue-800">{n}</span></a>))}
+        <a href={`https://wa.me/${CONCIERGE_WHATSAPP}`} target="_blank" rel="noreferrer" className="col-span-2 rounded-lg bg-emerald-600 px-3 py-2 text-center text-sm font-extrabold text-white">Tripzy concierge on WhatsApp</a></div>
+    </div>
+  );
+}
+/* While planning, only plan-shaping alerts show. Packing, safety, weather and etiquette move to the post-confirmation briefing. */
+const briefModes = (j) => { const t = j || {}; const l = [t.chosenTransport?.mode, t.plannedTransport?.mode, t.transportOptions?.[t.selectedTransportIdx || 0]?.mode, t.mode, ...(Array.isArray(t.items) ? t.items.map((i) => i?.mode) : [])].filter((x) => RESTRICTED[x]); return [...new Set(l)]; };
+const briefStops = (j) => (Array.isArray(j?.days) ? j.days : []).map((d) => ({ title: String(d?.title || "").slice(0, 60), detail: arr(d?.stops).slice(0, 4).map((x) => x?.name).filter(Boolean).join(" · ") })).filter((x) => x.title);
+const PLAN_ALERTS = ["warning", "budget", "backup"];
 const ALERT_STYLE = { warning: "bg-amber-50 text-amber-900 tzd-bg-amber-500-15 tzd-text-amber-200", budget: "bg-red-50 text-red-800 tzd-bg-red-500-15 tzd-text-red-200", weather: "bg-sky-50 text-sky-900 tzd-bg-sky-500-15 tzd-text-sky-200", packing: "bg-emerald-50 text-emerald-900 tzd-bg-emerald-500-15 tzd-text-emerald-200", safety: "bg-rose-50 text-rose-900 tzd-bg-rose-500-15 tzd-text-rose-200", etiquette: "bg-indigo-50 text-indigo-900 tzd-bg-indigo-500-15 tzd-text-indigo-200", backup: "bg-violet-50 text-violet-900 tzd-bg-violet-500-15 tzd-text-violet-200", tip: "bg-blue-50 text-blue-900 tzd-bg-blue-500-15 tzd-text-blue-200" };
 const ALERT_LABEL = { warning: "Heads-up", budget: "Budget", weather: "Weather", packing: "Packing", safety: "Safety", etiquette: "Local etiquette", backup: "Plan B", tip: "Tip" };
 function AlertList({ alerts }) {
@@ -1768,11 +1917,11 @@ function TripzyInner() {
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [city, setCity] = useState("Goa"); const [cityIn, setCityIn] = useState("");
-  const [stays, setStays] = useState([]); const [staysBusy, setStaysBusy] = useState(false); const [staysFb, setStaysFb] = useState(false);
-  const [search, setSearch] = useState("");
+  const [stays, setStays] = useState([]); const [staysBusy, setStaysBusy] = useState(false); const [staysNote, setStaysNote] = useState(null);
+  const [search, setSearch] = useState(""); const [moreOpen, setMoreOpen] = useState({ trending: false, weekend: false });
   const [tm, setTm] = useState("Buses"); const [tFrom, setTFrom] = useState("Bengaluru"); const [tTo, setTTo] = useState("Goa");
   const [tDate, setTDate] = useState(() => new Date(Date.now() + 864e5).toISOString().slice(0, 10)); const [tRet, setTRet] = useState(""); const [tPax, setTPax] = useState("2");
-  const [tRes, setTRes] = useState([]); const [tBusy, setTBusy] = useState(false); const [tFb, setTFb] = useState(false);
+  const [tRes, setTRes] = useState([]); const [tBusy, setTBusy] = useState(false); const [tNote, setTNote] = useState(null);
   const [cart, setCart] = useState(null);
   const [codes, setCodes] = useState(() => lsGet("tripzy_codes", []));
   const [saved, setSaved] = useState(() => lsGet("tripzy_saved", []));
@@ -1887,6 +2036,7 @@ function TripzyInner() {
   };
   const loadMoreHotels = async () => {
     if (moreBusy || trip.noStay) return;
+    if ((trip.stayOptions || []).some((x) => x.source === "hotelbeds")) { setMsg("These are all the live Hotelbeds stays available for your dates."); return; }
     setMoreBusy(true); setMsg("");
     const short = (trip.subtitle || dest).split(",")[0]; const have = (trip.stayOptions || []).map((x) => x.name);
     const seen = new Set(have.map((x) => x.toLowerCase()));
@@ -1993,6 +2143,7 @@ Return ONLY valid JSON matching this exact schema:
     }
     clearInterval(timer);
     if (cancelled.current) return;
+    if (live?.liveNote?.kind === "error") t.note = `${t.note ? t.note + " " : ""}${live.liveNote.text}`;
     hotelTok.current = live?.next || ""; t.travelers = pax;
     setTrip(t); setBStep(4);
     setAgentNotes(t.tips?.length ? t.tips : offlineTips(ci, t.subtitle || d0.split(",")[0]));
@@ -2137,20 +2288,21 @@ Return ONLY valid JSON matching this exact schema:
     const trRoom = B ? Math.max(0, Math.floor(B / 1.03 - (cur.breakdown[0].amount + cur.breakdown[2].amount + cur.breakdown[3].amount))) : 0;
     const label = AGENT_CHIPS.includes(m) ? m : null; const issues = analyzeTrip(trip, chatCtx);
     try {
-      if (!HAS_GEMINI_KEY) throw new Error("Missing Gemini API key");
       /* Stateful agent: the CURRENT itinerary (including manual drag-and-drop edits) is sent on every request and edited in place */
       const res = await runAgent({ message: CHIP_PROMPTS[m] || m, trip, ctx: agentCtx, history: chat, issues });
       const ap = applyAgentItinerary(trip, res.updated_itinerary, agentCtx);
       if (ap.changed) setTrip(ap.trip);
       if (res.alerts_and_tips.length) setAgentNotes(res.alerts_and_tips);
       setChat((x) => [...x, { r: "ai", t: res.agent_message || (ap.changed ? "I updated your plan." : "Your plan already looks good."), agent: { actions: res.actions_taken, alerts: res.alerts_and_tips, undo: ap.changed ? trip : null, total: ap.trip.totalCost, changed: ap.changed } }]);
-    } catch {
+    } catch (err) {
+      const errNote = friendlyErr(err);
       if (label) {
         const off = offlineAgent(trip, label, agentCtx); const changed = JSON.stringify([off.trip.days, off.trip.selectedStayIdx, off.trip.selectedTransportIdx]) !== JSON.stringify([trip.days, trip.selectedStayIdx, trip.selectedTransportIdx]);
         if (changed) setTrip(off.trip); if (off.alerts_and_tips.length) setAgentNotes(off.alerts_and_tips);
-        setChat((x) => [...x, { r: "ai", t: off.agent_message, agent: { actions: off.actions_taken, alerts: off.alerts_and_tips, undo: changed ? trip : null, total: off.trip.totalCost, changed, offline: true } }]);
+        setChat((x) => [...x, { r: "ai", t: off.agent_message, agent: { actions: off.actions_taken, alerts: off.alerts_and_tips, undo: changed ? trip : null, total: off.trip.totalCost, changed, offline: true, errNote } }]);
         setChatBusy(false); return;
       }
+      setChat((x) => [...x, { r: "ai", t: `The AI assistant couldn't answer: ${errNote}. Here's a quick offline suggestion instead.`, errNote }]);
       const short = dest.split(",")[0]; const rooms = Math.ceil(chatCtx.pax / 2);
       const wantsStay = /hotel|stay|room|resort|homestay|hostel|lodge/i.test(m);
       const tMode = preferredMode(m) || (/transport|switch|travel by/i.test(m) ? "Trains" : null);
@@ -2191,16 +2343,16 @@ Return ONLY valid JSON matching this exact schema:
   /* Stays via Gemini */
   const openStays = async (c, nav = true) => {
     const cc = await resolvePlace(c); if (!cc) return;
-    setCity(cc); setStaysBusy(true); setStaysFb(false); setStays([]); if (nav) go("stays");
+    setCity(cc); setStaysBusy(true); setStaysNote(null); setStays([]); if (nav) go("stays");
     let list;
     try {
       const pax = Math.min(12, Math.max(1, Math.round(Number(adults)) || 1));
       const r = await fetchHotels({ dest: cc, ci, nights, pax, rooms: Math.max(1, Math.ceil(pax / 2)) });
-      if (r.source === "offline") throw new Error("offline");
-      setStaysSrc(r.source);
+      if (r.source === "offline") throw Object.assign(new Error("offline"), { liveNote: r.liveNote });
+      setStaysSrc(r.source); setStaysNote(r.liveNote || null);
       list = r.list.map((x) => ({ name: x.name, area: x.area || cc, type: x.type, rating: x.rating, reviews: x.reviews || 120, price: x.perNight, photo: x.photos?.[0] || "",
-        tags: [x.stars >= 4 || x.rating >= 4.5 ? "4+ Stars" : "", /beach|sea\b|shore/i.test(`${x.name} ${x.area} ${x.amenities.join(" ")}`) ? "Beachfront" : "", /pool/i.test(x.amenities.join(" ")) ? "Pool" : "", x.perNight <= 1500 ? "Budget" : ""].filter(Boolean), about: x.note || "" }));
-    } catch { list = sampleStays(cc); setStaysFb(true); setStaysSrc(""); }
+        tags: [x.stars >= 4 || x.rating >= 4.5 ? "4+ Stars" : "", /beach|sea\b|shore/i.test(`${x.name} ${x.area} ${x.amenities.join(" ")}`) ? "Beachfront" : "", /pool/i.test(x.amenities.join(" ")) ? "Pool" : "", x.perNight <= 1500 ? "Budget" : ""].filter(Boolean), about: x.note || "", source: x.source, rateKey: x.rateKey, liveTotal: x.liveTotal, stars: x.stars }));
+    } catch (e) { list = sampleStays(cc); setStaysNote(e?.liveNote || { kind: "pending", text: "Showing sample stays: live hotel search returned nothing." }); setStaysSrc(""); }
     setStays(list); setStaysBusy(false);
   };
   useEffect(() => { if (screen === "stays" && !stays.length && !staysBusy) openStays(city, false); /* eslint-disable-next-line */ }, [screen]);
@@ -2209,8 +2361,23 @@ Return ONLY valid JSON matching this exact schema:
     const next = [...cartItems.filter((i) => i.kind !== item.kind), item]; setCartItems(next); setCart(unifyCart(next, dest)); go("cart");
   };
   const removeFromCart = (kind) => { const next = cartItems.filter((i) => i.kind !== kind); setCartItems(next); setCart(next.length ? unifyCart(next, dest) : null); };
-  const bookStay = (sd) => {
-    const room = sd.price * nights * rooms; const tax = Math.round(room * 0.12);
+  const bookStay = async (sd0) => {
+    let sd = sd0;
+    if (sd0.source === "hotelbeds" && sd0.rateKey) {
+      /* Hotelbeds rules: CheckRate before booking. The confirmed price replaces the search price. */
+      setMsg("Confirming the live rate with Hotelbeds…");
+      try {
+        const c = await api.hotelsCheckRate({ rate_key: sd0.rateKey });
+        const per = Math.round(c.total / Math.max(1, nights) / Math.max(1, Math.min(rooms, Number(adults) || 1)));
+        sd = { ...sd0, price: per, liveTotal: c.total, rateKey: c.rate_key || sd0.rateKey };
+        setStays((l) => l.map((x) => (x.name === sd0.name ? { ...x, price: per, liveTotal: c.total, rateKey: sd.rateKey } : x)));
+        setMsg(per !== sd0.price ? `Price updated to ${inr(c.total)} total (was ${inr(sd0.liveTotal || sd0.price * nights * rooms)}). Rate confirmed with Hotelbeds.` : `Rate confirmed with Hotelbeds: ${inr(c.total)} total, taxes included.`);
+      } catch (e) {
+        setMsg(isPending(e) ? `Couldn't confirm the live rate: ${e.message}` : `Couldn't confirm this room: ${e?.message || "unknown error"}${e?.status ? ` (HTTP ${e.status})` : ""}. Please search again.`); return;
+      }
+    }
+    const live = sd.source === "hotelbeds" && sd.liveTotal > 0;
+    const room = live ? sd.liveTotal : sd.price * nights * rooms; const tax = live ? 0 : Math.round(room * 0.12);
     addToCart({ kind: "stay", title: sd.name, label: `${sd.name} × ${nights} night${nights > 1 ? "s" : ""} × ${rooms} room${rooms > 1 ? "s" : ""}`, subtitle: `${sd.area}, ${city} · ${nights} nights · ${rooms} room${rooms > 1 ? "s" : ""}`, amount: room + tax, tax, preTaxAmount: room, destination: city, dates, travelers: adults, startISO: isoDay(ci), endISO: isoDay(co || ci),
       boardingPoint: `${sd.name}, ${sd.area}, ${city}`, stay: { name: sd.name, area: sd.area, type: sd.type, perNight: sd.price, rooms },
       journey: [{ t: `Check-in at ${sd.name}`, s: `${sd.area}, ${city}` }, { t: `${nights} nights from ${dlabel(ci)}`, s: "Room ready and paid for" }, { t: `Check-out ${co ? dlabel(co) : ""}`, s: "Free cancellation until 48 hrs before" }] });
@@ -2223,16 +2390,37 @@ Return ONLY valid JSON matching this exact schema:
   const searchTransport = async () => {
     const tFromRaw = tFrom, tToRaw = tTo;
     if (!tFromRaw.trim() || !tToRaw.trim()) { setMsg("Enter an origin and a destination."); return; }
-    setMsg(""); setTBusy(true); setTFb(false); setTRes([]);
+    setMsg(""); setTBusy(true); setTNote(null); setTRes([]);
     const [fromR, toR] = await Promise.all([resolvePlace(tFromRaw), resolvePlace(tToRaw)]);
-    let list;
-    try {
-      const t = await gemini([{ role: "user", parts: [{ text: `List 5 realistic ${tm} options from ${fromR} to ${toR} on ${tDate || "the next weekend"} for ${tPax} traveler(s) in India. Do NOT use brand names like IndiGo, Air India, IRCTC, RedBus, KSRTC, APSRTC, VRL, or SRS—use clean descriptive service names like Morning Express, Overnight Sleeper, Multi-Axle Volvo, Superfast Rail. Fares in INR (per person; cabs per day per vehicle), realistic departure/arrival times and durations. Return ONLY a JSON array: [{"name":string,"number":string,"operator":string,"dep":string,"arr":string,"duration":string,"fare":number,"cls":string,"boardingPoint":string}]` }] }], { json: true });
-      const arr = JSON.parse(t.replace(/```json|```/g, "").trim());
-      if (!Array.isArray(arr) || !arr.length) throw new Error("shape");
-      list = arr.map((o) => ({ ...o, name: scrub(o.name), cls: scrub(o.cls || ""), fare: Math.round(Number(o.fare)) || 1000, number: o.number || "" }));
-    } catch { list = sampleTransport(tm, fromR, toR); setTFb(true); }
-    setTRes(list); setTBusy(false);
+    const date = tDate || nextSaturdayIso();
+    let list = null; let note = null;
+    if (tm === "Flights" || tm === "Trains") {
+      try {
+        list = await liveTransport(tm, { from: fromR, to: toR, date, pax: tPax });
+        if (!list.length) { note = { kind: "info", text: `No live ${tm.toLowerCase()} found from ${fromR.split(",")[0]} to ${toR.split(",")[0]} on ${date}. Try another date or nearby city.` }; list = []; }
+        else note = { kind: "live", text: tm === "Flights" ? "Live fares from Google Flights (via SerpApi). Fare shown per person." : "Live fares and seat availability from Indian Railways data. Fare shown per person." };
+      } catch (e) {
+        list = null;
+        note = isPending(e)
+          ? { kind: "pending", text: `Live ${tm.toLowerCase()} search isn't connected on the server yet (${e.message}). Showing estimates below.` }
+          : { kind: "error", text: `Live ${tm.toLowerCase()} search failed: ${e.message || "unknown error"}${e.status ? ` (HTTP ${e.status})` : ""}. Showing estimates below.` };
+      }
+    }
+    if (list === null) {
+      /* Buses / cabs (no live provider), or a failed live search: AI-estimated options through /api/plan, then a static sample */
+      try {
+        const t = await gemini([{ role: "user", parts: [{ text: `List 5 realistic ${tm} options from ${fromR} to ${toR} on ${date} for ${tPax} traveler(s) in India. Do NOT use brand names like IndiGo, Air India, IRCTC, RedBus, KSRTC, APSRTC, VRL, or SRS—use clean descriptive service names like Morning Express, Overnight Sleeper, Multi-Axle Volvo, Superfast Rail. Fares in INR (per person; cabs per day per vehicle), realistic departure/arrival times and durations. Return ONLY a JSON array: [{"name":string,"number":string,"operator":string,"dep":string,"arr":string,"duration":string,"fare":number,"cls":string,"boardingPoint":string}]` }] }], { json: true, purpose: "transport" });
+        const arr = JSON.parse(t.replace(/```json|```/g, "").trim());
+        if (!Array.isArray(arr) || !arr.length) throw new Error("The AI returned an unexpected answer.");
+        list = arr.map((o) => ({ ...o, name: scrub(o.name), cls: scrub(o.cls || ""), fare: Math.round(Number(o.fare)) || 1000, number: o.number || "" }));
+        if (!note) note = { kind: "estimate", text: `No live ${tm.toLowerCase()} data source is connected. These are AI-estimated times and fares.` };
+      } catch (e) {
+        list = sampleTransport(tm, fromR, toR);
+        const why = isPending(e) || e?.status === 501 ? "the AI planner isn't connected on the server" : friendlyErr(e);
+        note = note ? { ...note, text: `${note.text} (AI estimate also unavailable: ${why}; using a fixed sample.)` } : { kind: "error", text: `Showing a fixed sample: ${why}.` };
+      }
+    }
+    setTRes(list); setTNote(note); setTBusy(false);
   };
   useEffect(() => { if (screen === "transport" && !tRes.length && !tBusy) searchTransport(); /* eslint-disable-next-line */ }, [screen]);
   const cabDays = tm === "Cabs" && tRet && tDate ? Math.max(1, Math.round((new Date(tRet) - new Date(tDate)) / 864e5)) : 1;
@@ -2345,7 +2533,6 @@ Return ONLY valid JSON matching this exact schema:
         </div>
         <div className={`${card} mx-4 mt-3 flex items-center gap-2 px-3`}><Search size={18} className="text-slate-500" />
           <input className="w-full py-3.5 text-[15px] text-slate-900 outline-none placeholder:text-slate-500" value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === "Enter" && search.trim() && openStays(target)} placeholder="Where to? Any Indian city, town or PIN code" /></div>
-        <div className="mx-auto w-full max-w-6xl px-4 pt-3"><button type="button" onClick={() => go("studio")} className="flex w-full items-center justify-between gap-3 rounded-2xl bg-gradient-to-r from-blue-700 to-indigo-600 p-4 text-left text-white shadow-sm"><span><span className="block text-xs font-extrabold uppercase tracking-wide text-blue-100">New · Tripzy Studio</span><span className="block text-base font-extrabold">Talk your trip, edit it live, preview it as a Trip Trailer</span><span className="block text-xs text-blue-100">Voice planner · 360° rooms · AR bag check · ride fares upfront</span></span><ChevronRight size={22} /></button></div>
         {search.trim() && (
           <div className="flex flex-wrap gap-2 px-4 pt-2">
             <button className={chip} onClick={() => openStays(target)}>Stays in {target}</button>
@@ -2357,14 +2544,17 @@ Return ONLY valid JSON matching this exact schema:
           const here = coords || BENGALURU; const originCity = (coords ? (pickup.split(",")[0] || "your location") : "Bengaluru").trim();
           const trending = DEST.map((d) => { const rk = roadKmTo(here, d); return { ...d, rk, fare: realStartingFare(d, rk) }; });
           const weekend = WEEKEND_SPOTS.map((d) => { const rk = roadKmTo(here, d); return { ...d, rk, fare: realStartingFare(d, rk) }; }).filter((d) => d.rk <= 300).sort((a, b) => a.rk - b.rk);
-          const gridCls = "mx-auto grid w-full max-w-6xl grid-cols-2 gap-3 px-4 pb-3 pt-3 md:grid-cols-3 md:gap-4 lg:grid-cols-4";
-          const cardCls = (n, kind) => `relative block h-64 w-full overflow-hidden rounded-2xl bg-gradient-to-br text-left md:h-72 ${DEST_BG[n] || WEEKEND_BG[kind] || "from-sky-400 to-blue-900"}`;
+          const imgs = assignImages([...trending, ...weekend]);
+          const gridCls = "mx-auto grid w-full max-w-6xl grid-cols-2 gap-3 px-4 pb-3 pt-3 md:gap-4";
+          const FIRST = 4; const shown = (list, k) => (moreOpen[k] ? list : list.slice(0, FIRST));
+          const MoreBtn = ({ k, total }) => (total > FIRST ? <button type="button" onClick={() => setMoreOpen((m) => ({ ...m, [k]: !m[k] }))} aria-expanded={!!moreOpen[k]} className="col-span-2 flex items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-blue-700 bg-blue-50 py-3 text-sm font-extrabold text-blue-800">{moreOpen[k] ? "Show less" : `+ More (${total - FIRST})`}</button> : null);
+          const cardCls = (n, kind) => `relative block h-72 w-full overflow-hidden rounded-2xl bg-gradient-to-br text-left md:h-80 ${DEST_BG[n] || WEEKEND_BG[kind] || "from-sky-400 to-blue-900"}`;
           return (<>
             <div className="mx-auto w-full max-w-6xl px-4 pt-6"><h2 className="text-xl font-extrabold text-slate-900">Trending Destinations</h2><p className="text-sm text-slate-500">Your next great Indian escape. Fares are estimates from {originCity}.</p></div>
             <div className={gridCls}>
-              {trending.map((d) => (
+              {shown(trending, "trending").map((d) => (
                 <button key={d.name} type="button" onClick={() => openStays(d.name)} className={cardCls(d.name, d.kind)}>
-                  <PhotoImg src={d.img || KIND_IMG[d.kind]} alt={d.name} />
+                  <Scenic kind={SCENIC_OF[imgs[d.name]?.sub] || d.kind} /><PhotoImg src={imgs[d.name]?.imgs} alt={d.name} />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-transparent" />
                   <span className="absolute left-3 top-3 rounded-full bg-white/20 px-3 py-1 text-[10px] font-extrabold tracking-wide text-white ring-1 ring-white/50 backdrop-blur">{d.nights} NIGHTS</span>
                   <div className="absolute inset-x-3 bottom-3 text-white">
@@ -2375,6 +2565,7 @@ Return ONLY valid JSON matching this exact schema:
                     <span className="mt-2 flex w-full items-center justify-center gap-1 rounded-xl bg-white py-1.5 text-xs font-extrabold text-blue-800 md:py-2 md:text-sm">Explore stays <ChevronRight size={16} /></span>
                   </div>
                 </button>))}
+              <MoreBtn k="trending" total={trending.length} />
             </div>
             <div className="mx-auto w-full max-w-6xl px-4 pt-6">
               <div className="flex flex-wrap items-center gap-2"><h2 className="text-xl font-extrabold text-slate-900">Weekend Getaways</h2><span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-800">Within 300 km</span></div>
@@ -2382,9 +2573,9 @@ Return ONLY valid JSON matching this exact schema:
             </div>
             {weekend.length === 0 && <p className="mx-auto w-full max-w-6xl px-4 py-4 text-sm text-slate-600">No curated getaways within 300 km of {originCity} yet. Try Trending Destinations above, or search any place.</p>}
             <div className={gridCls}>
-              {weekend.map((d) => (
+              {shown(weekend, "weekend").map((d) => (
                 <button key={d.name} type="button" onClick={() => { setDest(d.name); go("plan"); }} className={cardCls(d.name, d.kind)}>
-                  <PhotoImg src={d.img || KIND_IMG[d.kind]} alt={d.name} />
+                  <Scenic kind={SCENIC_OF[imgs[d.name]?.sub] || d.kind} /><PhotoImg src={imgs[d.name]?.imgs} alt={d.name} />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-transparent" />
                   <span className="absolute left-3 top-3 rounded-full bg-white/20 px-3 py-1 text-[10px] font-extrabold tracking-wide text-white ring-1 ring-white/50 backdrop-blur">{d.nights} {d.nights > 1 ? "NIGHTS" : "NIGHT"}</span>
                   <span className="absolute right-3 top-3 rounded-full bg-black/55 px-2.5 py-1 text-[10px] font-extrabold text-white backdrop-blur">{d.rk} km · ~{Math.max(1, Math.round(d.rk / (d.ghat ? 40 : 50)))}h</span>
@@ -2396,6 +2587,7 @@ Return ONLY valid JSON matching this exact schema:
                     <span className="mt-2 flex w-full items-center justify-center gap-1 rounded-xl bg-white py-1.5 text-xs font-extrabold text-blue-800 md:py-2 md:text-sm">Plan this trip <ChevronRight size={16} /></span>
                   </div>
                 </button>))}
+              <MoreBtn k="weekend" total={weekend.length} />
             </div>
           </>);
         })()}
@@ -2418,15 +2610,15 @@ Return ONLY valid JSON matching this exact schema:
           {[["price", chips.price ? "Price ✓" : "Price"], ["stars", "4+ Stars"], ["beach", "Beachfront"], ["pool", "Pool"], ["budget", "Budget"]].map(([k, l]) => (
             <button key={k} onClick={() => setChips((c) => ({ ...c, [k]: !c[k] }))} className={`shrink-0 rounded-full border px-4 py-1.5 text-sm font-semibold ${chips[k] ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 bg-white text-slate-900"}`}>{l}</button>))}</div>
         <p className="px-4 py-2 text-xs text-slate-600">{staysBusy ? `Finding stays in ${city}…` : `${f.length} of ${stays.length} stays in ${city} · ${chips.price ? "Price low to high" : "Popular first"}`}</p>
-        <p className="px-4 pb-1 text-[11px] text-slate-600">{staysSrc === "serpapi" ? "Live nightly rates from Google Hotels (via SerpApi)." : staysSrc === "gemini" ? "AI-estimated rates." : "Prices are estimates."} The exact rate is confirmed by Tripzy before payment.</p>
-        {staysFb && <p className="mx-4 mb-2 rounded-lg bg-amber-100 px-3 py-2 text-xs font-semibold text-amber-900">Showing sample stays because live search was unavailable.</p>}
+        <p className="px-4 pb-1 text-[11px] text-slate-600">{staysSrc === "hotelbeds" ? "Live rates from Hotelbeds, taxes included. The final price is re-checked when you book." : staysSrc === "serpapi" ? "Live nightly rates from Google Hotels (via SerpApi)." : staysSrc === "gemini" ? "AI-estimated rates." : "Prices are estimates."} The exact rate is confirmed by Tripzy before payment.</p>
+        {staysNote && <p className={`mx-4 mb-2 rounded-lg px-3 py-2 text-xs font-semibold ${staysNote.kind === "error" ? "bg-red-100 text-red-900" : staysNote.kind === "info" ? "bg-blue-100 text-blue-900" : "bg-amber-100 text-amber-900"}`}>{staysNote.text}</p>}
         {staysBusy && <div className="flex justify-center py-12"><Loader2 size={32} className="animate-spin text-blue-700" /></div>}
         {!staysBusy && !f.length && <p className="px-4 py-8 text-center text-sm text-slate-600">No stays match these filters. Turn one off.</p>}
         </div>
         <div className="mx-auto grid w-full max-w-6xl grid-cols-2 gap-3 px-3 pb-6 md:grid-cols-3 md:gap-4 md:px-4 lg:grid-cols-4">
-          {f.map((x) => (
+          {f.map((x, fi) => (
             <button key={x.name} onClick={() => { setStay(x); go("detail"); }} className="block w-full overflow-hidden rounded-2xl border border-slate-200 bg-white text-left">
-              <Img src={stayImg(x)} kind={x.tags.includes("Beachfront") ? "beach" : "hills"} cls="h-44"><span className="absolute left-3 top-3 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-bold text-white">{x.type}</span>
+              <Img src={stayImg(x, fi)} kind={x.tags.includes("Beachfront") ? "beach" : "hills"} cls="h-44"><span className="absolute left-3 top-3 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-bold text-white">{x.type}</span>
                 <div className="absolute inset-x-3 bottom-2 text-white"><div className="font-extrabold">{x.name}</div><div className="text-xs">{x.area} · {x.reviews.toLocaleString("en-IN")} reviews</div></div></Img>
               <div className="p-3"><div className="flex flex-wrap gap-1">{x.tags.map((t) => <span key={t} className="rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-bold text-blue-900">{t}</span>)}<span className="rounded-md bg-emerald-600 px-1.5 py-0.5 text-xs font-bold text-white">{x.rating}</span></div>
                 <div className="mt-2 flex items-end justify-between"><span className="text-xs font-bold text-emerald-700">Free cancellation</span><span className="text-right text-lg font-extrabold text-blue-800">{inr(x.price)}<span className="text-xs font-medium text-slate-500"> /night</span><div className="text-[11px] font-medium text-slate-500">{inr(x.price * nights * rooms)} for {nights} night{nights > 1 ? "s" : ""}{rooms > 1 ? ` · ${rooms} rooms` : ""}</div></span></div></div>
@@ -2437,7 +2629,7 @@ Return ONLY valid JSON matching this exact schema:
   };
 
   S.detail = () => {
-    const sd = stay || stays[0] || sampleStays(city)[0]; const room = sd.price * nights * rooms; const total = room + Math.round(room * 0.12);
+    const sd = stay || stays[0] || sampleStays(city)[0]; const liveRate = sd.source === "hotelbeds" && sd.liveTotal > 0; const room = liveRate ? sd.liveTotal : sd.price * nights * rooms; const total = liveRate ? room : room + Math.round(room * 0.12);
     const am = AMEN.filter(([l]) => (l !== "Pool" || sd.tags.includes("Pool")) && (l !== "Beach access" || sd.tags.includes("Beachfront")));
     return (
       <div className="pb-24">
@@ -2452,6 +2644,7 @@ Return ONLY valid JSON matching this exact schema:
             <div className="grid grid-cols-4 gap-3">{am.map(([l, I]) => (<div key={l} className="flex flex-col items-center gap-1 text-center text-xs text-slate-700"><span className="rounded-xl bg-blue-100 p-3 text-blue-700"><I size={18} /></span>{l}</div>))}</div></div>
           <div><h2 className="mb-1 font-extrabold text-slate-900">About</h2><p className="text-sm text-slate-600">{sd.about || `A well-reviewed ${sd.type.toLowerCase()} in ${sd.area}.`}</p></div>
         </div>
+        <div className="pb-24"><Err /></div>
         <div className="fixed bottom-0 left-1/2 z-30 flex w-full max-w-md md:max-w-4xl -translate-x-1/2 items-center justify-between border-t border-slate-200 bg-white px-4 py-3">
           <div><div className="text-xl font-extrabold text-slate-900">{inr(total)}</div><div className="text-xs text-slate-600">{nights} night{nights > 1 ? "s" : ""} · {rooms} room{rooms > 1 ? "s" : ""} · incl. taxes</div></div>
           <button onClick={() => bookStay(sd)} className={`${grad} rounded-xl px-8 py-3 font-bold`}>Book Now</button></div>
@@ -2497,11 +2690,6 @@ Return ONLY valid JSON matching this exact schema:
     <div className="pb-48">
       <Bar title="Plan New Trip" onBack={back} right={<button onClick={() => { setWish(""); setDest(""); setBudget(""); }} className="text-sm font-bold text-blue-700">Reset</button>} />
       <div className="space-y-3 px-4">
-        {!HAS_GEMINI_KEY && (
-          <div className="rounded-xl border border-amber-500 bg-amber-50 p-3 text-xs text-amber-950">
-            <b>AI Key Needed:</b> Set <code>VITE_GEMINI_API_KEY</code> in your environment (.env) to enable live Gemini AI planning.
-          </div>
-        )}
         {PickupBox()}
         <Fld label="Destination (City, Region or Multiple Stops)"><input className={inp} value={dest} onChange={(e) => setDest(e.target.value)} placeholder="Tirupati, Vizag, Goa, Ongole…" /></Fld>
         <Fld label="Dates"><button onClick={() => { setPick({ ci, co }); go("dates"); }} className={inp + " text-left"}>{dates}</button></Fld>
@@ -2549,7 +2737,8 @@ Return ONLY valid JSON matching this exact schema:
             <div className={`${card} mt-2 space-y-2 p-3 tzd-border-slate-700 tzd-bg-slate-900`}>
               {m.agent.actions.length > 0 && <div className="flex flex-wrap gap-1.5">{m.agent.actions.map((a, k) => (<span key={k} title={a.detail} className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-extrabold text-blue-900 tzd-bg-blue-500-20 tzd-text-blue-200">{a.type.replace(/_/g, " ")}{a.target ? ` · ${a.target}` : ""}</span>))}</div>}
               {m.agent.actions.some((a) => a.detail) && <ul className="space-y-0.5 text-[11px] text-slate-600 tzd-text-slate-300">{m.agent.actions.filter((a) => a.detail).map((a, k) => <li key={k}>• {a.detail}</li>)}</ul>}
-              <AlertList alerts={m.agent.alerts} />
+              <AlertList alerts={arr(m.agent.alerts).filter((a) => PLAN_ALERTS.includes(a.type))} />
+              {m.agent.errNote && <div className="rounded-md bg-amber-100 px-2 py-1 text-[11px] font-semibold text-amber-900">The AI planner returned an error: {m.agent.errNote}. I applied the offline planner instead.</div>}
               <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-700 tzd-text-slate-200"><span>{m.agent.undone ? "Change undone" : m.agent.changed ? `Plan updated · total ${inr(m.agent.total)}${m.agent.offline ? " · offline planner" : ""}` : "No changes made"}</span>
                 {m.agent.undo && <button type="button" onClick={() => undoAgent(i)} className="flex items-center gap-1 rounded-full border border-slate-300 px-2.5 py-1 text-[11px] font-bold tzd-border-slate-600"><Undo2 size={12} />Undo</button>}</div>
             </div>)}
@@ -2667,7 +2856,7 @@ Return ONLY valid JSON matching this exact schema:
                         return (
                           <div key={opt.name + idx} className={`flex w-64 shrink-0 snap-start flex-col overflow-hidden rounded-2xl border-2 bg-white text-slate-900 tzd-bg-slate-900 ${isFixed ? "border-emerald-600" : selected ? "border-blue-700" : "border-slate-200"} ${locked ? "opacity-60" : ""}`}>
                             <button type="button" onClick={() => { setGalIdx(0); setInspectStay(idx); }} className="block w-full text-left" aria-label={`View room visuals of ${opt.name}`}>
-                              <Img src={[...(opt.photos?.[0] ? [opt.photos[0]] : []), stayPhoto(STAY_PHOTO_IDS[idx % 4]), stayPhoto(STAY_PHOTO_IDS[(idx + 1) % 4])]} kind={kindOf(opt.type + " " + opt.area)} cls="h-44 w-full">
+                              <Img src={stayImg(opt, idx)} kind={kindOf(opt.type + " " + opt.area)} cls="h-44 w-full">
                                 <span className="absolute left-2 top-2 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-bold text-slate-900">{opt.type}{opt.source === "serpapi" ? " · Live rate" : ""}</span>
                                 {isFixed && <span className="absolute right-2 top-2 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">Fixed</span>}
                                 <span className="absolute bottom-2 left-2 flex items-center gap-1 text-[11px] font-bold text-white"><Star size={12} className="fill-amber-300 text-amber-300" />{opt.stars}-star · {opt.rating}</span>
@@ -2794,11 +2983,12 @@ Return ONLY valid JSON matching this exact schema:
               </div>)}
           </div>
           {BudgetCard()}
-          {(issues.length > 0 || agentNotes.length > 0) && (
+          {(() => { const plan = [...issues, ...agentNotes].filter((a) => PLAN_ALERTS.includes(a.type)); return plan.length > 0 && (
             <div className={`${card} mt-3 space-y-2 p-3 tzd-border-slate-700 tzd-bg-slate-900`}>
               <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-blue-800 tzd-text-blue-300"><Sparkles size={14} />Tripzy Agent insights</div>
-              <AlertList alerts={[...issues, ...agentNotes]} />
-            </div>)}
+              <AlertList alerts={plan} />
+            </div>); })()}
+          <p className="mt-3 rounded-xl bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900 tzd-bg-blue-500-15 tzd-text-blue-200">Packing list, safety guidelines and step-by-step instructions appear in your AI Trip Concierge briefing once you confirm the trip.</p>
         </div>
         <div className="fixed bottom-0 left-1/2 z-30 w-full max-w-md md:max-w-4xl -translate-x-1/2 space-y-2 border-t border-slate-200 bg-white p-3">
           <div className="flex gap-2"><button onClick={() => go("plan")} className="w-24 rounded-xl border border-slate-300 py-3 font-bold text-slate-900">Adjust</button><Outline onClick={() => { setMapIdx(0); go("map"); }}>Open Route Map</Outline></div>
@@ -2827,6 +3017,7 @@ Return ONLY valid JSON matching this exact schema:
               {RJ.map((j, i) => (<div key={i} className="flex items-center gap-3 py-2"><IconBadge text={`${j.t} ${j.s}`} size={42} /><div><div className="text-sm font-bold text-slate-900">{j.t}</div><div className="text-xs text-slate-600">{j.s}</div></div></div>))}</div>
           )}
           {BudgetCard()}
+          <ReadinessBriefing id={`draft_${trip.subtitle || dest}_${isoDay(ci)}`} dest={trip.subtitle || dest} start={ci} end={co || new Date(+ci + 864e5 * Math.max(1, trip.nights || 1))} nights={trip.nights || nights} pax={adults} modes={briefModes({ ...trip, mode: chosenTr?.mode })} stops={briefStops(trip)} />
           <div className={`${card} flex items-center justify-between p-3`}><span className="text-sm font-bold text-slate-900">Free cancellation until {dlabel(new Date(ci.getTime() - 7 * 864e5))}</span><span className="rounded-full bg-emerald-100 px-2 py-1 text-xs font-bold text-emerald-900">Included</span></div>
           <Primary onClick={() => go("passenger")}>Proceed to Payment →</Primary></div></div>
     );
@@ -3032,6 +3223,7 @@ Return ONLY valid JSON matching this exact schema:
               <Primary cls="mt-2" onClick={() => go("payment")}>Pay Verified Fare via UPI</Primary></div>)}
           <MasterCard bcode={bcode} j={act} row={booking} tracking={tracking} onScan={() => openScanner(code)} />
           <VaultDrawer docs={[...vaultOf(booking), ...customPdfs.filter((c) => !c.code || c.code === bcode)]} open={vaultOpen} setOpen={setVaultOpen} onOpen={setPdfDoc} onUpload={uploadPdf} />
+          <ReadinessBriefing id={bcode} dest={act.subtitle || act.destination || booking?.destination || dest} start={act.startISO ? new Date(act.startISO) : ci} end={act.endISO ? new Date(act.endISO) : co} nights={act.nights || nights} pax={act.travelers || booking?.travelers_count || adults} modes={briefModes(act)} stops={briefStops(act)} />
           {arr(booking?.managed_segments).length > 0 && (<><div className="pt-1 font-extrabold text-slate-900">Your trip, step by step</div><SegmentList segs={booking.managed_segments} onOpen={setPdfDoc} startISO={act.startISO} /></>)}
           {!arr(booking?.managed_segments).length && <div className="pt-1 font-extrabold text-slate-900">Ticket details</div>}
           {!arr(booking?.managed_segments).length && passes.map((x) => (
@@ -3186,16 +3378,16 @@ Return ONLY valid JSON matching this exact schema:
         <Primary disabled={tBusy} onClick={searchTransport}>{tBusy ? <Loader2 size={18} className="animate-spin" /> : <Search size={18} />}Search {tm}</Primary>
         <Err />
         <FestiveBadge date={tDate ? new Date(tDate) : null} />
-        {tFb && <p className="rounded-lg bg-amber-100 px-3 py-2 text-xs font-semibold text-amber-900">Showing sample options because live search was unavailable.</p>}
-        {!tBusy && tRes.length > 0 && <p className="text-xs text-slate-600">Estimated times and fares. {FARE_NOTE}</p>}
+        {tNote && <p className={`rounded-lg px-3 py-2 text-xs font-semibold ${tNote.kind === "live" ? "bg-emerald-100 text-emerald-900" : tNote.kind === "error" ? "bg-red-100 text-red-900" : tNote.kind === "info" ? "bg-blue-100 text-blue-900" : "bg-amber-100 text-amber-900"}`}>{tNote.text}</p>}
+        {!tBusy && tRes.length > 0 && <p className="text-xs text-slate-600">{tRes.every((o) => o.live) ? "Live fares." : "Estimated times and fares."} {FARE_NOTE}</p>}
         {tRes.map((o, i) => {
           const base = tm === "Cabs" ? o.fare * cabDays : o.fare * (Number(tPax) || 1);
           return (
             <button key={i} onClick={() => bookTransport(o)} className={`${card} block w-full p-3 text-left`}>
               <div className="flex items-start justify-between gap-2"><div><div className="font-extrabold text-slate-900">{o.name} {o.number}</div><div className="text-xs text-slate-600">{o.cls}</div></div>
-                <div className="text-right"><div className="text-lg font-extrabold text-blue-800">~{inr(o.fare)}</div><div className="text-[11px] text-slate-500">Estimated Fare · {tm === "Cabs" ? "per day" : "per person"}</div></div></div>
+                <div className="text-right"><div className="text-lg font-extrabold text-blue-800">{o.live ? "" : "~"}{inr(o.fare)}</div><div className="text-[11px] text-slate-500">{o.live ? "Live Fare" : "Estimated Fare"} · {tm === "Cabs" ? "per day" : "per person"}</div></div></div>
               <div className="mt-2 flex items-center justify-between text-sm font-bold text-slate-900"><span>{o.dep}</span><span className="text-xs font-medium text-slate-500">{o.duration}</span><span>{o.arr}</span></div>
-              <div className="mt-2 text-xs font-bold text-emerald-700">Estimated total ~{inr(base)}{tm === "Cabs" && cabDays > 1 ? ` for ${cabDays} days` : ""} · tap to book</div>
+              <div className="mt-2 text-xs font-bold text-emerald-700">{o.live ? "Total" : "Estimated total ~"}{inr(base)}{tm === "Cabs" && cabDays > 1 ? ` for ${cabDays} days` : ""} · tap to book</div>
             </button>);
         })}
       </div></div>
@@ -3245,6 +3437,7 @@ Return ONLY valid JSON matching this exact schema:
             {arr(sel.managed_segments).length ? <SegmentList segs={sel.managed_segments} onOpen={setPdfDoc} startISO={sj.startISO} /> : <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-700">Tripzy is preparing your step-by-step plan. It appears here as soon as each booking is confirmed.</p>}
             <MasterCard compact bcode={sel.booking_code} j={sj} row={sel} tracking={isLiveBooking(sel) && !tripEnded(sel)} onScan={() => openScanner(sel.booking_code)} />
             <VaultDrawer title="PDF Vault" docs={[...vaultOf(sel), ...customPdfs.filter((c) => !c.code || c.code === sel.booking_code)]} open={vaultOpen} setOpen={setVaultOpen} onOpen={setPdfDoc} onUpload={(f) => uploadPdfFor(f, sel.booking_code)} />
+            <ReadinessBriefing id={sel.booking_code} dest={sj.subtitle || sj.destination || sel.destination || dest} start={sj.startISO ? new Date(sj.startISO) : ci} end={sj.endISO ? new Date(sj.endISO) : co} nights={sj.nights || nights} pax={sj.travelers || sel.travelers_count || adults} modes={briefModes(sj)} stops={briefStops(sj)} />
             <Outline onClick={() => go("trip")}>Open full trip details</Outline>
             <Err />
           </>)}

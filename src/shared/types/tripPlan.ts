@@ -246,7 +246,7 @@ export interface FlightOffer {
 }
 export interface FlightSearchResponse { offers: FlightOffer[]; provider: ProviderInfo }
 
-export interface TrainSearchRequest { from: string; to: string; date: string }
+export interface TrainSearchRequest { from: string; to: string; date: string; /** optional; fares are per passenger either way */ adults?: number }
 export interface TrainClassAvailability { class_code: "SL" | "3A" | "2A" | "1A" | "CC" | "2S" | "3E" | string; status: string; fare: FareBreakdown }
 export interface TrainResult {
   train_no: string; name: string; from_code: string; to_code: string;
@@ -281,3 +281,9 @@ export interface PartnerSubmissionMeta {
   property_name: string; city: string; address: string; contact_name: string; contact_email: string; contact_phone: string; gstin?: string; rooms: PartnerRoomUpload[];
 }
 export interface PartnerSubmissionResponse { submission_id: string; status: "received" | "in_review" }
+
+/** POST /api/plan with task:"generate" — server-side Gemini proxy for the in-app planner, agent chips, stays and transport suggestions. */
+export type GeneratePurpose = "planner" | "agent" | "stays" | "transport";
+export interface GenerateContent { role: "user" | "model"; parts: { text: string }[] }
+export interface GenerateRequest { task: "generate"; purpose: GeneratePurpose; contents: GenerateContent[]; json?: boolean }
+export interface GenerateResponse { text: string; model: string }
