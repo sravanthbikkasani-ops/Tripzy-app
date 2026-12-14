@@ -23,9 +23,9 @@ export default function MapLibre3DFlyover({ points, resolve }: { points: DirPoin
     if (!host.current || pts.length < 2) return undefined; let dead = false; let map: any; const markers: any[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
     (async () => {
       try {
-        const mod: any = await import("maplibre-gl"); const ml = mod.default?.Map ? mod.default : mod; await import("maplibre-gl/dist/maplibre-gl.css"); if (dead || !host.current) return; // eslint-disable-line @typescript-eslint/no-explicit-any
+        const mod: any = await import("maplibre-gl"); const ml = mod.default?.Map ? mod.default : mod; try { const w: any = await import("maplibre-gl/dist/maplibre-gl-worker.mjs?url"); (ml.setWorkerUrl || mod.setWorkerUrl)?.(w.default); } catch { /* the bundled default worker is used */ } // Vite: the worker is emitted as its own asset and handed to MapLibre await import("maplibre-gl/dist/maplibre-gl.css"); if (dead || !host.current) return; // eslint-disable-line @typescript-eslint/no-explicit-any
         map = new ml.Map({ container: host.current, style: OPENFREEMAP_STYLE, center: [pts[0].lng, pts[0].lat], zoom: 5, pitch: 60, bearing: bearing(pts[0], pts[1]), attributionControl: { compact: true } }); mapRef.current = map;
-        map.addControl(new ml.NavigationControl({ visualizePitch: true }), "top-right");
+        map.addControl(new ml.NavigationControl({ visualizePitch: true }), "top-right"); map.on("style.load", () => { try { map.setProjection({ type: "globe" }); } catch { /* flat map only */ } }); // globe at low zoom, flat street map once zoomed in
         map.on("error", (e: any) => { if (!dead && /style|tile|fetch|Failed|Network/i.test(String(e?.error?.message || ""))) setErr("Map tiles could not be loaded. Check your connection."); });
         map.on("load", () => {
           if (dead) return; const layers: any[] = map.getStyle()?.layers || []; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -45,6 +45,7 @@ export default function MapLibre3DFlyover({ points, resolve }: { points: DirPoin
   const showCard = (i: number) => { host.current?.querySelectorAll<HTMLElement>(".tz-card").forEach((c) => { c.style.opacity = Number(c.dataset.i) <= i ? "1" : "0"; }); };
   const fly = useCallback(async () => {
     const map = mapRef.current; if (!map || pts.length < 2) return; stopRef.current = false; setPlaying(true); showCard(-1);
+    try { map.setProjection({ type: "globe" }); map.jumpTo({ center: [(pts[0].lng + pts[pts.length - 1].lng) / 2, (pts[0].lat + pts[pts.length - 1].lat) / 2], zoom: 1.3, pitch: 0, bearing: 0 }); await new Promise((r) => setTimeout(r, 700)); } catch { /* flat map only */ } // start on the globe, then glide down to the first stop
     for (let i = 0; i < pts.length; i++) { if (stopRef.current) break; setAt(i); const next = pts[i + 1]; const km = next ? kmBetween(pts[i], next) : 0;
       await new Promise<void>((res) => { map.once("moveend", () => res()); map.flyTo({ center: [pts[i].lng, pts[i].lat], zoom: i === 0 || i === pts.length - 1 || km < 40 ? 15.4 : 13.5, pitch: 60, bearing: next ? bearing(pts[i], next) : map.getBearing() + 50, duration: i === 0 ? 2200 : Math.min(7000, 2500 + km * 6), essential: true }); setTimeout(res, 9000); });
       showCard(i); await new Promise((r) => setTimeout(r, 900)); if (next && km > 40 && !stopRef.current) await new Promise<void>((res) => { map.once("moveend", () => res()); map.easeTo({ center: [(pts[i].lng + next.lng) / 2, (pts[i].lat + next.lat) / 2], zoom: Math.max(5, 9.5 - Math.log2(Math.max(1, km / 40))), pitch: 55, bearing: bearing(pts[i], next), duration: 2400 }); setTimeout(res, 3500); }); }

@@ -8,6 +8,10 @@ import * as tts from "../api/voice";
 import * as routes from "../api/routes";
 import * as hsearch from "../api/hotels/search";
 import * as hcheck from "../api/hotels/checkrate";
+import { resetFxCache } from "../api/_lib/hotelbeds";
+import { geminiCache } from "../api/_lib/gemini";
+import { clearTtsCache as ttsClear } from "../api/_lib/handlers/tts";
+import { clearMediaCache as mediaClear } from "../api/_lib/handlers/media";
 import * as fsearch from "../api/flights/search";
 import * as tsearch from "../api/trains/search";
 import * as tpnr from "../api/trains/pnr";
@@ -19,6 +23,7 @@ import { serverTotals } from "../api/_lib/totals";
 
 const KEYS = ["GEMINI_API_KEY", "SARVAM_API_KEY", "GEOAPIFY_API_KEY", "HOTELBEDS_API_KEY", "HOTELBEDS_SECRET", "SERPAPI_KEY", "RAPIDAPI_IRCTC_KEY", "RAPIDAPI_IRCTC_HOST", "RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "VITE_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"];
 const saved: Record<string, string | undefined> = {};
+beforeEach(() => { geminiCache.clear(); ttsClear(); mediaClear(); }); /* upstream caches are per-process: start each test cold */
 beforeEach(() => KEYS.forEach((k) => { saved[k] = process.env[k]; delete process.env[k]; }));
 afterEach(() => { KEYS.forEach((k) => (saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k]))); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -97,7 +102,22 @@ describe("hotels (Hotelbeds)", () => {
     expect(b.cancellation_rules.map((x: any) => x.refund_percent)).toEqual([100, 50]);
     expect(o.photos[0]).toMatchObject({ url: "https://photos.hotelbeds.com/giata/bigger/11/111/a.jpg", room_code: "DBL.ST" }); expect(r.body.provider.state).toBe("live");
   });
-  it("refuses non-INR prices instead of showing wrong numbers", async () => { mocks("EUR"); const r = await j(await hsearch.POST(post("/api/hotels/search", { destination: "Goa", checkin: DATE, checkout: DATE2, adults: 2, rooms: 1 }))); expect(r.status).toBe(502); expect(r.body.message).toMatch(/INR/); });
+  it("EUR search: totals are converted, cancellation % unchanged, rate disclosed", async () => {
+    resetFxCache(); const calls = mocks("EUR"); const base = globalThis.fetch as any;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => (/frankfurter/.test(String(url)) ? R({ base: "EUR", date: "2026-12-14", rates: { INR: 100 } }) : base(url, init))));
+    const r = await j(await hsearch.POST(post("/api/hotels/search", { destination: "Goa", checkin: DATE, checkout: DATE2, adults: 2, rooms: 1 })));
+    expect(r.status).toBe(200); expect(r.body.offers[0].rates[0].total).toBe(600000); expect(r.body.offers[0].rates[1].cancellation_rules.map((x: any) => x.refund_percent)).toEqual([100, 50]);
+    expect(r.body.provider.message).toMatch(/1 EUR = ₹100\.00/); void calls;
+  });
+  it("EUR with no obtainable rate is refused (never a guessed rate)", async () => {
+    resetFxCache(); mocks("EUR"); const base = globalThis.fetch as any;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => (/frankfurter/.test(String(url)) ? R({ message: "down" }, 500) : base(url, init))));
+    const r = await j(await hsearch.POST(post("/api/hotels/search", { destination: "Goa", checkin: DATE, checkout: DATE2, adults: 2, rooms: 1 }))); expect(r.status).toBe(502); expect(r.body.message).toMatch(/INR/);
+  });
+  it("EUR checkrate converts the confirmed price", async () => {
+    resetFxCache(); mockFetch([[/frankfurter/, () => R({ date: "2026-12-14", rates: { INR: 90 } })], [/checkrates/, () => R({ hotel: { currency: "EUR", checkIn: DATE, rooms: [{ rates: [{ rateKey: "N|1", net: "80", rateClass: "NOR" }] }] } })]]);
+    const a = await j(await hcheck.POST(post("/api/hotels/checkrate", { rate_key: "KEY|1" }))); expect(a.body.total).toBe(7200); expect(a.body.provider.message).toMatch(/EUR/);
+  });
   it("splits 5 adults over 3 rooms", async () => { const calls = mocks(); await hsearch.POST(post("/api/hotels/search", { destination: "Goa", checkin: DATE, checkout: DATE2, adults: 5, rooms: 3 })); expect(JSON.parse(calls.find((c) => /hotel-api/.test(c.url))!.init!.body as string).occupancies).toEqual([{ rooms: 2, adults: 2, children: 0 }, { rooms: 1, adults: 1, children: 0 }]); });
   it("validates dates", async () => { expect((await hsearch.POST(post("/api/hotels/search", { destination: "Goa", checkin: DATE2, checkout: DATE, adults: 2, rooms: 1 }))).status).toBe(400); expect((await hsearch.POST(post("/api/hotels/search", { destination: "Goa", checkin: "2020-01-01", checkout: "2020-01-03", adults: 2, rooms: 1 }))).status).toBe(400); });
   it("checkrate returns the confirmed price and flags changes when told the old one", async () => {
@@ -250,7 +270,7 @@ describe("plan (Gemini -> TripPlan)", () => {
   it("falls through retired/overloaded Gemini models, but stops on a bad key", async () => {
     let n = 0; mockFetch([[/generativelanguage/, () => { n++; return n === 1 ? R({ error: "gone" }, 404) : R({ candidates: [{ content: { parts: [{ text: JSON.stringify(skeleton) }] } }] }); }]]);
     expect((await plan.POST(post("/api/plan", { prompt: "x", destination: "Goa" }))).status).toBe(200); expect(n).toBe(2);
-    let m = 0; mockFetch([[/generativelanguage/, () => { m++; return R({ error: "bad key" }, 403); }]]); expect((await plan.POST(post("/api/plan", { prompt: "x", destination: "Goa" }))).status).toBe(502); expect(m).toBe(1);
+    geminiCache.clear(); let m = 0; mockFetch([[/generativelanguage/, () => { m++; return R({ error: "bad key" }, 403); }]]); expect((await plan.POST(post("/api/plan", { prompt: "x", destination: "Goa" }))).status).toBe(502); expect(m).toBe(1);
   });
   it("input validation", async () => { expect((await plan.POST(post("/api/plan", { prompt: "" }))).status).toBe(400); expect((await plan.POST(post("/api/plan", { prompt: "x".repeat(20_001) }))).status).toBe(400); expect((await plan.POST(post("/api/plan", { prompt: "x", nights: 99 }))).status).toBe(400); });
 });

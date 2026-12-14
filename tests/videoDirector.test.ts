@@ -1,12 +1,13 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildVideoTimeline, SCENE_TYPES, TEASER_SECONDS, FULL_MIN_SECONDS, type DirectorInput } from "../src/utils/videoDirector";
 import { SAMPLE_TRIP, SAMPLE_ROUTE_POINTS } from "../src/data/sampleTripData";
 import { appTripToDirector } from "../src/utils/tripToDirector";
-import { findMedia, GET as mediaGET } from "../api/_lib/handlers/media";
+import { findMedia, GET as mediaGET, clearMediaCache as srvMediaClear } from "../api/_lib/handlers/media";
 
 const types = (tl: { scenes: { type: string }[] }) => new Set(tl.scenes.map((s) => s.type));
 const tiny = (): DirectorInput => ({ ...SAMPLE_TRIP, stops: SAMPLE_TRIP.stops.slice(0, 1), assets: { ...SAMPLE_TRIP.assets, panoramas: [], photos: [], hotelPhotos: [] } });
 afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => srvMediaClear());
 
 describe("AI Video Director", () => {
   it("teaser is exactly 15 s and contains all 5 scene types, back to back", async () => {
@@ -61,4 +62,264 @@ describe("GET /api/media/360-and-photos", () => {
   });
   it("rejects a missing city with 400", async () => { const r = await mediaGET(new Request("https://x.test/api/media/360-and-photos?city=")); expect(r.status).toBe(400); });
   it("answers 200 JSON for a valid city", async () => { stubFetch({ query: { pages: {} } }); const r = await mediaGET(new Request("https://x.test/api/media/360-and-photos?city=Goa")); expect(r.status).toBe(200); expect((await r.json()).city).toBe("Goa"); });
+});
+
+/* ---------------- v2: narration everywhere, real/fallback pictures, map-trace legs, 360 sweeps, music routing, API resilience ---------------- */
+import { loadFilmAssets, picOf, SAFE_PHOTOS } from "../src/utils/filmRenderer";
+import { FilmAudio } from "../src/utils/audioMixer";
+import { matchesSchema, geminiGenerate, geminiCache } from "../api/_lib/gemini";
+import { TtlCache } from "../api/_lib/cache";
+import { fetchMedia, clearMediaCache } from "../src/utils/mediaClient";
+
+const okUrl = (u?: string) => !!u && /^https:\/\/[^ ]+$/.test(u);
+describe("every scene is voiced and has a real picture", () => {
+  for (const mode of ["teaser", "full"] as const) it(`${mode}: non-empty narration on every scene, valid image URLs, narration fits its scene`, async () => {
+    const tl = await buildVideoTimeline(SAMPLE_TRIP, { mode });
+    for (const s of tl.scenes) { expect(s.narration.trim().length, `${s.id} ${s.type}`).toBeGreaterThan(2); expect(okUrl(s.media.image), `${s.id} image`).toBe(true); expect(s.narration.split(/\s+/).length / 2.6).toBeLessThanOrEqual(s.duration + 0.01); }
+    expect(tl.scenes[0].start).toBe(0); expect(tl.scenes.at(-1)!.start + tl.scenes.at(-1)!.duration).toBeCloseTo(tl.total, 1);
+  });
+  it("narration survives the thinnest trip (one stop, no photos, offline)", async () => { const tl = await buildVideoTimeline(tiny(), { mode: "full" }); expect(tl.scenes.every((s) => s.narration.trim().length > 2 && okUrl(s.media.image))).toBe(true); });
+});
+describe("animated route-map trace scenes", () => {
+  it("full tour has one trace per travel leg (Home → Boarding → Destination → Hotel) with mode and real distance", async () => {
+    const tl = await buildVideoTimeline({ ...SAMPLE_TRIP, points: SAMPLE_ROUTE_POINTS }, { mode: "full" }); const legs = tl.scenes.filter((s) => s.media.leg);
+    expect(legs.length).toBeGreaterThanOrEqual(3); expect(legs[0].media.leg!.from).toMatch(/Home|Vijayawada/); expect(legs.every((l) => l.media.points!.length === 2)).toBe(true);
+    const long = legs.find((l) => (l.media.leg!.km ?? 0) > 400); expect(long, "Vijayawada → Bengaluru leg").toBeTruthy(); expect(long!.media.leg!.mins).toBeGreaterThan(60); expect(long!.caption.line).toMatch(/≈/);
+    expect(tl.scenes.some((s) => s.type === "route-3d" && !s.media.leg)).toBe(true); // overview flyover is kept
+  });
+  it("legs without coordinates show no invented distance", async () => {
+    const tl = await buildVideoTimeline({ ...SAMPLE_TRIP, points: [{ label: "Home" }, { label: "Station", mode: "train" }, { label: "Hotel", mode: "stay" }] }, { mode: "full" }); const l = tl.scenes.filter((s) => s.media.leg);
+    expect(l.length).toBeGreaterThanOrEqual(2); expect(l.every((x) => x.media.leg!.km === undefined && !/≈/.test(x.caption.line))).toBe(true);
+  });
+  it("the 15 s teaser keeps one route scene and stays exactly 15 s", async () => { const tl = await buildVideoTimeline(SAMPLE_TRIP, { mode: "teaser" }); expect(tl.total).toBe(15); expect(tl.scenes.filter((s) => s.type === "route-3d")).toHaveLength(1); });
+});
+describe("360° panorama scenes", () => {
+  it("use the supplied equirectangular panoramas, labelled 360° VR VIEW", async () => {
+    const tl = await buildVideoTimeline({ ...SAMPLE_TRIP, assets: { ...SAMPLE_TRIP.assets, panoramas: ["https://upload.wikimedia.org/a.jpg", "https://upload.wikimedia.org/b.jpg"] } }, { mode: "full" }); const p = tl.scenes.filter((s) => s.type === "panorama-360");
+    expect(p.length).toBeGreaterThanOrEqual(2); expect(p[0].media.image).toBe("https://upload.wikimedia.org/a.jpg"); expect(p.every((x) => /360°/.test(x.caption.kicker))).toBe(true); expect(p[0].media.sample).toBeFalsy();
+  });
+  it("fall back to a curated equirectangular panorama and say it is a sample", async () => { const tl = await buildVideoTimeline(tiny(), { mode: "full" }); const p = tl.scenes.find((s) => s.type === "panorama-360")!; expect(okUrl(p.media.image)).toBe(true); expect(p.media.sample).toBe(true); expect(p.caption.line).toMatch(/sample/i); });
+});
+describe("film pictures are never blank", () => {
+  it("failed or CORS-blocked images are replaced by a fallback photo, then an illustration", async () => {
+    const tl = await buildVideoTimeline({ ...SAMPLE_TRIP, assets: { ...SAMPLE_TRIP.assets, photos: ["https://blocked.example/x.jpg"], panoramas: ["https://blocked.example/pano.jpg"] } }, { mode: "teaser" });
+    const seen: { src: string; cors: string | null }[] = [];
+    class FakeImg { crossOrigin: string | null = null; complete = false; naturalWidth = 0; onload: (() => void) | null = null; onerror: (() => void) | null = null; decoding = "";
+      set src(v: string) { seen.push({ src: v, cors: this.crossOrigin }); setTimeout(() => { if (/blocked\.example/.test(v)) this.onerror?.(); else { this.complete = true; this.naturalWidth = 1600; this.onload?.(); } }, 0); } }
+    vi.stubGlobal("Image", FakeImg); const A = await loadFilmAssets(tl, 500);
+    expect(seen.every((x) => x.cors === "anonymous")).toBe(true); expect(seen.some((x) => SAFE_PHOTOS.includes(x.src))).toBe(true);
+    for (const s of tl.scenes) if (s.media.image) { expect(A.images.get(s.media.image), s.media.image).toBeTruthy(); const pic = picOf(A, s.media.image, s.type === "panorama-360"); expect((pic as HTMLImageElement).naturalWidth || (pic as HTMLCanvasElement).width).toBeGreaterThan(0); }
+  });
+  it("when even the fallback fails an illustration is used (not null)", async () => {
+    class Dead { crossOrigin: string | null = null; complete = false; naturalWidth = 0; onload: (() => void) | null = null; onerror: (() => void) | null = null; decoding = ""; set src(_: string) { setTimeout(() => this.onerror?.(), 0); } }
+    vi.stubGlobal("Image", Dead); const tl = await buildVideoTimeline(SAMPLE_TRIP, { mode: "teaser" }); const A = await loadFilmAssets(tl, 500);
+    expect([...A.images.values()].every((v) => !!v)).toBe(true); expect(picOf(A, "https://nope/x.jpg").width).toBeGreaterThan(100);
+  });
+});
+
+/* ---- audio graph: one fixed theme (mp3 or synth), ducked under narration, routed to the recording destination ---- */
+class Node_ { targets: Node_[] = []; gain = { value: 1, setValueAtTime: vi.fn(), setTargetAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() }; frequency = { value: 0, setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() }; buffer: unknown = null; loop = false; playbackRate = { value: 1 }; type = ""; started = 0; stream = { getAudioTracks: () => [{}] };
+  connect(t: Node_) { this.targets.push(t); return t; } start() { this.started++; } stop() { /* */ } }
+const reach = (from: Node_, to: Node_, seen = new Set<Node_>()): boolean => { if (from === to) return true; if (seen.has(from)) return false; seen.add(from); return from.targets.some((t) => reach(t, to, seen)); };
+function fakeCtx() { const made: Node_[] = []; const mk = () => { const n = new Node_(); made.push(n); return n; }; const dest = new Node_(); const ctx = { state: "running", currentTime: 0, sampleRate: 44100, destination: new Node_(), resume: async () => undefined, close: async () => undefined, createGain: mk, createOscillator: mk, createBufferSource: mk, createBiquadFilter: mk, createMediaStreamDestination: () => dest, createBuffer: (_c: number, n: number) => ({ getChannelData: () => new Float32Array(n), duration: n / 44100 }), decodeAudioData: vi.fn(async () => ({ duration: 16 })) }; return { ctx, dest, made }; }
+describe("background music routing", () => {
+  const setup = (themeOk: boolean) => { const f = fakeCtx(); vi.stubGlobal("AudioContext", function () { return f.ctx; }); vi.stubGlobal("fetch", vi.fn(async () => (themeOk ? new Response(new Uint8Array(8), { status: 200, headers: { "content-type": "audio/mpeg" } }) : new Response("<html>", { status: 200, headers: { "content-type": "text/html" } })))); return f; };
+  it("plays the fixed mp3 theme on a seamless loop and routes it into the recording destination", async () => {
+    const f = setup(true); const a = new FilmAudio(); expect(await a.preloadTheme()).toBe(true); a.startMusic(); expect(a.musicSource).toBe("theme");
+    const src = f.made.find((n) => n.loop)!; expect(src, "looping buffer source").toBeTruthy(); expect(src.started).toBe(1); expect(reach(src, f.dest), "theme → MediaStreamAudioDestinationNode").toBe(true); expect(reach(src, f.ctx.destination as unknown as Node_), "theme → speakers").toBe(true); a.close();
+  });
+  it("falls back to the built-in arpeggio + rhythm synth when the mp3 is missing, still routed to the recording", async () => {
+    const f = setup(false); const a = new FilmAudio(); expect(await a.preloadTheme()).toBe(false); a.startMusic(); expect(a.musicSource).toBe("synth");
+    const osc = f.made.filter((n) => n.type === "sine" || n.type === "triangle"); expect(osc.length).toBeGreaterThan(10); expect(osc.some((o) => reach(o, f.dest))).toBe(true); a.close();
+  });
+  it("ducks the music while narration plays, and muting the speakers never silences the recording", async () => {
+    const f = setup(true); const a = new FilmAudio(); await a.preloadTheme(); a.startMusic(); const calls = (f.made.find((n) => n.loop)!.targets[0] as Node_).gain.setTargetAtTime; const before = calls.mock.calls.length;
+    a.scheduleVoice({ duration: 3 } as AudioBuffer, 5); expect(calls.mock.calls.length).toBeGreaterThan(before); const vals = calls.mock.calls.map((c) => c[0] as number); expect(Math.min(...vals)).toBeLessThan(Math.max(...vals));
+    a.setMuted(true); const master = f.made.find((n) => n.targets.includes(f.dest))!; expect(master, "master feeds the recording destination directly").toBeTruthy(); expect(reach(master, f.dest)).toBe(true); a.close();
+  });
+});
+
+/* ---- API resilience ---- */
+describe("reliability helpers", () => {
+  it("validates Gemini JSON against its schema", () => {
+    const sc = { type: "object", required: ["a", "b"], properties: { a: { type: "string" }, b: { type: "array", items: { type: "number" } } } };
+    expect(matchesSchema({ a: "x", b: [1, 2] }, sc)).toBe(true); expect(matchesSchema({ a: "x" }, sc)).toBe(false); expect(matchesSchema({ a: 1, b: [] }, sc)).toBe(false); expect(matchesSchema({ a: "x", b: ["1"] }, sc)).toBe(false);
+  });
+  it("TtlCache shares one in-flight call, caches successes, never caches failures", async () => {
+    const c = new TtlCache<number>(1000); let n = 0; const mk = async () => { n++; await new Promise((r) => setTimeout(r, 5)); return 7; };
+    const [x, y] = await Promise.all([c.get("k", mk), c.get("k", mk)]); expect([x, y, n]).toEqual([7, 7, 1]); await c.get("k", mk); expect(n).toBe(1);
+    let m = 0; await expect(c.get("bad", async () => { m++; throw new Error("x"); })).rejects.toThrow(); await expect(c.get("bad", async () => { m++; throw new Error("x"); })).rejects.toThrow(); expect(m).toBe(2);
+  });
+  it("Gemini: identical prompts cost one upstream call; 429 is retried with backoff and the next model is used", async () => {
+    process.env.GEMINI_API_KEY = "k"; geminiCache.clear(); const urls: string[] = []; let hits = 0;
+    vi.stubGlobal("fetch", vi.fn(async (u: string) => { urls.push(String(u)); hits++; if (hits <= 2) return new Response(JSON.stringify({ error: { message: "quota" } }), { status: 429, headers: { "content-type": "application/json" } }); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "{\"ok\":1}" }] } }] }), { status: 200, headers: { "content-type": "application/json" } }); }));
+    const q = [{ role: "user" as const, parts: [{ text: "hi" }] }]; const [a, b] = await Promise.all([geminiGenerate(q, { json: true }), geminiGenerate(q, { json: true })]);
+    expect(a.text).toBe("{\"ok\":1}"); expect(b.text).toBe(a.text); expect(hits).toBe(3); expect(urls[0]).toMatch(/gemini-3\.8-flash/); await geminiGenerate(q, { json: true }); expect(hits).toBe(3); delete process.env.GEMINI_API_KEY;
+  }, 15000);
+  it("client media fetch is cached and de-duplicated, and falls back to non-empty samples on error", async () => {
+    clearMediaCache(); const f = vi.fn(async () => new Response(JSON.stringify({ city: "Goa", panoramas: [{ url: "https://upload.wikimedia.org/p.jpg", title: "p", source: "wikimedia" }], photos: [], hotel_photos: [], sources: { panoramas: "wikimedia", photos: "catalog" }, note: "" }), { status: 200, headers: { "content-type": "application/json" } })); vi.stubGlobal("fetch", f);
+    const [a, b] = await Promise.all([fetchMedia("Goa"), fetchMedia("Goa")]); await fetchMedia("goa"); expect(f).toHaveBeenCalledTimes(1); expect(a.photos.length).toBeGreaterThan(0); expect(b.panoramas[0].url).toMatch(/wikimedia/);
+    clearMediaCache(); vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); })); const c = await fetchMedia("Nowhere"); expect(c.panoramas.length).toBeGreaterThan(0); expect(c.photos.length).toBeGreaterThan(0); expect(c.note).toMatch(/sample/i);
+  });
+});
+
+/* ---------------- v3: story-first trailer narration, two voices, 360° exterior fallback, AR never dead ---------------- */
+import { forbiddenInNarration, cleanNarration, offlineScript, clearScriptCache } from "../src/utils/videoDirector";
+import { POST as ttsPOST, VOICES, clearTtsCache } from "../api/_lib/handlers/tts";
+import { pickVoice, browserSpeak, PREFERRED_VOICES } from "../src/utils/audioMixer";
+import { panoramaDataUrl, probeImage, illustration } from "../src/utils/filmRenderer";
+
+const pricey: DirectorInput = { ...SAMPLE_TRIP, title: "Bengaluru weekend from ₹8,500, 12 Jan 2027", dates: "Fri 12 Jan 2027 – Sun 14 Jan 2027", hotel: { name: "Grand Residency · 2 king beds, deluxe room", area: "MG Road" },
+  stops: SAMPLE_TRIP.stops.map((s, i) => ({ ...s, note: ["Entry ₹250 per person", "Opens 9:30 AM, closes 6 PM", "Book 3 days ahead, 2 hours inside", "Fare ₹40 by metro, 12 km away", "Rs. 1,200 for two"][i % 5], minutes: 90, time: "09:30 AM" })) };
+describe("trailer narration is story-first: no prices, dates, times, durations or room/bed details", () => {
+  for (const mode of ["teaser", "full"] as const) it(`${mode} (offline script)`, async () => {
+    const tl = await buildVideoTimeline(pricey, { mode }); for (const s of tl.scenes) { expect(forbiddenInNarration(s.narration), `${s.id}: ${s.narration}`).toBe(false); expect(s.narration).not.toMatch(/[₹$€£]|\d{4}|\d:\d\d/); }
+    expect(tl.script.opening).not.toMatch(/Bengaluru weekend from/); expect(tl.scenes.map((s) => s.narration).join(" ")).toMatch(/!/);
+  });
+  it("is lively: exclamations, second person, sensory wording, and a call to book at the end", async () => {
+    const tl = await buildVideoTimeline(pricey, { mode: "full" }); const all = tl.scenes.map((s) => s.narration).join(" "); expect((all.match(/!/g) || []).length).toBeGreaterThan(8); expect(all).toMatch(/\byou(r)?\b/i);
+    expect(tl.scenes.at(-1)!.narration).toMatch(/book/i); expect(new Set(tl.scenes.map((s) => s.narration)).size).toBeGreaterThan(tl.scenes.length * 0.7); // not the same line repeated
+  });
+  it("Gemini output that sneaks in prices / dates / beds is scrubbed sentence by sentence, with a lively fallback", async () => {
+    clearScriptCache(); const bad = { opening: "Welcome, adventurers, to the trip of a lifetime! Rooms from ₹4,999 a night. Your trip starts on 12 January.", legs: "Check-in is at 2:00 PM, with 2 double beds waiting.", pano: "Spin around, three-sixty of pure magic!", ar: "Place a 3D model right where you stand!", stay: "Your deluxe room has a king bed.", closing: "Book now for just ₹1,000!", highlights: ["Only 500 rupees!", "Flavours that sing!"], stops: { st1: "Lalbagh blooms. Entry fee is ₹30. Stroll through a living garden!" } };
+    const seen: string[] = []; const gen = vi.fn(async (b: { contents: { parts: { text: string }[] }[] }) => { seen.push(b.contents[0].parts[0].text); return { text: JSON.stringify(bad) }; });
+    const tl = await buildVideoTimeline(pricey, { mode: "full", generate: gen as never }); expect(tl.script.source).toBe("ai");
+    for (const s of tl.scenes) expect(forbiddenInNarration(s.narration), s.narration).toBe(false); expect(tl.scenes.find((s) => s.id === "s1")!.narration).toMatch(/Welcome, adventurers/); expect(tl.scenes.find((s) => /Lalbagh/.test(s.caption.title))!.narration).toMatch(/living garden/);
+    const prompt = seen[0]; expect(prompt).not.toMatch(/₹|8,500|12 Jan|2027|\bking\b|deluxe|9:30|per person|\b250\b|Grand Residency/); expect(prompt).toMatch(/never mention prices/i); clearScriptCache();
+  });
+  it("cleanNarration + forbiddenInNarration catch the usual leaks and allow ordinary words", () => {
+    for (const bad of ["Only ₹500!", "Just $20 a night", "On 5 March we leave", "Monday morning", "Leaves at 6:30 am", "About 2 hours of fun", "12 km away", "A king bed awaits", "Spacious room", "Check-in is easy", "Fares are low", "Great deal"]) expect(forbiddenInNarration(bad), bad).toBe(true);
+    for (const ok of ["A single moment of calm!", "Walk through history and feel it come alive!", "Spin around in three-sixty!", "Mark your calendar for magic!"]) expect(forbiddenInNarration(ok), ok).toBe(false);
+    expect(cleanNarration("Fun! Costs ₹50. More fun!", "x y z")).toBe("Fun! More fun!"); expect(cleanNarration("₹50.", "Fallback line here!")).toBe("Fallback line here!");
+    expect(Object.values(offlineScript(pricey).stops).every((l) => !forbiddenInNarration(l))).toBe(true);
+  });
+});
+
+describe("two voices: calm planner speech vs the exciting trailer narrator", () => {
+  const wav = Buffer.concat([Buffer.alloc(44), Buffer.alloc(100)]).toString("base64");
+  const hit = (okAt: (b: Record<string, unknown>) => boolean) => { const bodies: Record<string, unknown>[] = []; vi.stubGlobal("fetch", vi.fn(async (_u: string, init?: RequestInit) => { const b = JSON.parse(String(init?.body)); bodies.push(b); return okAt(b) ? new Response(JSON.stringify({ audios: [wav] }), { status: 200 }) : new Response(JSON.stringify({ error: "bad" }), { status: 400 }); })); return bodies; };
+  const post = (b: unknown) => ttsPOST(new Request("http://x/api/speech", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) }));
+  beforeEach(() => { process.env.SARVAM_API_KEY = "sv"; clearTtsCache(); });
+  afterEach(() => { delete process.env.SARVAM_API_KEY; });
+  it("planner (default) stays calm: shubh, no pace or pitch boost", async () => { const b = hit(() => true); const r = await post({ text: "Your train leaves early.", language: "en-IN" }); expect(r.status).toBe(200); expect(b[0]).toMatchObject({ speaker: VOICES.planner.speaker }); expect(b[0]).not.toHaveProperty("pace"); expect(b[0]).not.toHaveProperty("pitch"); });
+  it("trailer is energetic: anushka at pace 1.1", async () => { const b = hit(() => true); const r = await post({ text: "Get ready!", language: "en-IN", style: "trailer" }); expect(r.status).toBe(200); expect(b[0]).toMatchObject({ speaker: "anushka", pace: 1.1 }); expect(VOICES.trailer.pitch).toBeGreaterThan(0); });
+  it("when a model rejects a parameter it degrades gracefully: v3+pace → v2 with pitch → calm default", async () => {
+    const b = hit((x) => x.model === "bulbul:v2"); const r = await post({ text: "Get ready!", language: "en-IN", style: "trailer" }); expect(r.status).toBe(200); const v2 = b.find((x) => x.model === "bulbul:v2")!; expect(v2).toMatchObject({ speaker: "anushka", pace: 1.1 }); expect(v2.pitch).toBeGreaterThan(0);
+    clearTtsCache(); const c = hit((x) => x.speaker === "shubh"); expect((await post({ text: "Hello there!", language: "en-IN", style: "trailer" })).status).toBe(200); expect(c.at(-1)).toMatchObject({ speaker: "shubh" });
+  });
+  it("the two styles are cached separately", async () => { const b = hit(() => true); await post({ text: "Same words.", language: "en-IN" }); await post({ text: "Same words.", language: "en-IN", style: "trailer" }); expect(b.filter((x) => x.model).length).toBeGreaterThanOrEqual(2); expect(b.some((x) => x.speaker === "anushka")).toBe(true); });
+  it("browser fallback: rate 1.12, pitch 1.15 and the warmest available voice for the trailer; calm for the planner", () => {
+    const voices = [{ name: "Microsoft David", lang: "en-US" }, { name: "Samantha", lang: "en-US" }, { name: "Google UK English Female", lang: "en-GB" }];
+    expect(pickVoice(voices)!.name).toBe("Google UK English Female"); expect(PREFERRED_VOICES[0]).toBe("Google US English"); expect(pickVoice([{ name: "Veena", lang: "en-IN" }, { name: "Rishi", lang: "en-IN" }])!.name).toBe("Rishi"); expect(pickVoice([{ name: "X", lang: "fr-FR" }, { name: "Y", lang: "en-GB" }])!.name).toBe("Y");
+    const said: { rate: number; pitch: number; voice: unknown }[] = []; vi.stubGlobal("SpeechSynthesisUtterance", function (this: Record<string, unknown>, t: string) { this.text = t; });
+    vi.stubGlobal("speechSynthesis", { getVoices: () => voices, speak: (u: { rate: number; pitch: number; voice: unknown }) => said.push(u), cancel: () => undefined });
+    expect(browserSpeak("Go!", "en-IN", "trailer")).toBe(true); expect(browserSpeak("Details.", "en-IN", "planner")).toBe(true);
+    expect(said[0].rate).toBe(1.12); expect(said[0].pitch).toBe(1.15); expect((said[0].voice as { name: string }).name).toBe("Google UK English Female"); expect(said[1].rate).toBeLessThan(1.05); expect(said[1].pitch).toBe(1);
+  });
+});
+
+describe("360° always alive: exterior / surroundings fallback, never black", () => {
+  it("a place with no panorama still gets an equirectangular surroundings scene, labelled 360° VR VIEW, marked as sample", async () => {
+    const tl = await buildVideoTimeline(tiny(), { mode: "full" }); const p = tl.scenes.find((s) => s.type === "panorama-360")!; expect(p.caption.kicker).toMatch(/360° VR VIEW/); expect(okUrl(p.media.image)).toBe(true); expect(p.media.sample).toBe(true); expect(p.narration).toMatch(/three-sixty|spin|around/i);
+  });
+  it("the drawn surroundings panorama is 2:1 (equirectangular) and its URL helper never throws", () => { const c = illustration("Goa", true); expect(c.width / c.height).toBe(2); expect(() => panoramaDataUrl("Goa")).not.toThrow(); });
+  it("probeImage demands crossOrigin anonymous + complete + naturalWidth > 0", async () => {
+    const seen: (string | null)[] = []; class Ok { crossOrigin: string | null = null; complete = false; naturalWidth = 0; onload: (() => void) | null = null; onerror: (() => void) | null = null; set src(u: string) { seen.push(this.crossOrigin); setTimeout(() => { if (/ok/.test(u)) { this.complete = true; this.naturalWidth = 4096; this.onload?.(); } else if (/zero/.test(u)) { this.complete = true; this.naturalWidth = 0; this.onload?.(); } else this.onerror?.(); }, 0); } }
+    vi.stubGlobal("Image", Ok); expect(await probeImage("https://x/ok.jpg")).toBe(true); expect(await probeImage("https://x/zero.jpg")).toBe(false); expect(await probeImage("https://x/bad.jpg")).toBe(false); expect(seen.every((c) => c === "anonymous")).toBe(true);
+  });
+});
+
+import { createRoot } from "react-dom/client"; import { act, createElement } from "react";
+describe("Mobile AR never shows a dead screen", () => {
+  it("falls back to a draggable 3D scene with guidance when model-viewer cannot load", async () => {
+    vi.resetModules(); vi.doMock("@google/model-viewer", () => { throw new Error("no webgl"); }); const { default: AR } = await import("../src/components/ARTripViewer");
+    const host = document.createElement("div"); document.body.appendChild(host); const root = createRoot(host); (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    await act(async () => { root.render(createElement(AR, { glb: "https://x/m.glb", title: "Test" })); await new Promise((r) => setTimeout(r, 50)); });
+    expect(host.querySelector("[data-testid='ar-fallback']")).toBeTruthy(); expect(host.querySelector("[data-testid='ar-guide']")!.textContent).toMatch(/drag to rotate/i); await act(async () => root.unmount()); host.remove(); vi.doUnmock("@google/model-viewer");
+  });
+});
+
+/* ---------------- v4: traveler ID rules + globe-to-map legs ---------------- */
+import { DOMESTIC_ID_TYPES, idLabel, isInternationalDest, isInternationalTraveler, validateId, INTL_NOTE } from "../src/utils/travelerId";
+import { ortho, arcAt } from "../src/utils/filmRenderer";
+describe("traveler ID: flexible domestic, Passport Number for international", () => {
+  it("domestic offers Passport, Driving Licence, Voter ID, Aadhaar; Aadhaar is not the only or default choice", () => { expect([...DOMESTIC_ID_TYPES]).toEqual(["Passport", "Driving Licence", "Voter ID", "Aadhaar"]); expect(idLabel(false, "Voter ID")).toBe("Voter ID number"); expect(idLabel(false)).toBe("ID number"); });
+  it("detects international destinations, leaves Indian and unknown places domestic", () => {
+    for (const d of ["Dubai, UAE", "Bangkok", "Bali, Indonesia", "Singapore", "Paris, France", "Colombo", "Kathmandu, Nepal", "Maldives"]) expect(isInternationalDest(d), d).toBe(true);
+    for (const d of ["Goa", "Bengaluru, Karnataka", "Hampi", "Delhi", "Manali, Himachal Pradesh", "Ooty", "Some Village", "", "Paris, Texas, India"]) expect(isInternationalDest(d), d).toBe(false);
+  });
+  it("international trip or foreign national → Passport Number", () => { expect(idLabel(true)).toBe("Passport Number"); expect(isInternationalTraveler(true, "Indian")).toBe(true); expect(isInternationalTraveler(false, "Foreign national")).toBe(true); expect(isInternationalTraveler(false, "Indian")).toBe(false); expect(INTL_NOTE).toMatch(/passport/i); expect(INTL_NOTE).toMatch(/visa/i); });
+  it("the ID is optional; a filled number is checked for its own type", () => {
+    for (const t of ["", "Aadhaar", "Passport", "Driving Licence", "Voter ID"]) expect(validateId(t, "")).toBe("");
+    expect(validateId("Aadhaar", "1234 5678 9012")).toBe(""); expect(validateId("Aadhaar", "123")).toMatch(/12 digits/); expect(validateId("Passport", "K1234567")).toBe(""); expect(validateId("Passport", "12")).toMatch(/passport/i);
+    expect(validateId("Driving Licence", "KA01 20110012345")).toBe(""); expect(validateId("Voter ID", "ABC1234567")).toBe(""); expect(validateId("Voter ID", "A1")).toMatch(/voter/i);
+    expect(validateId("Aadhaar", "K1234567", true)).toBe(""); expect(validateId("Aadhaar", "12", true)).toMatch(/passport/i); // international always validates as a passport
+  });
+});
+describe("globe-to-map leg animation", () => {
+  it("orthographic projection: centre point is the middle of the globe, far side is hidden", () => { const c = ortho(10, 80, 10, 80, 100, 500, 300); expect(c.x).toBeCloseTo(500); expect(c.y).toBeCloseTo(300); expect(c.vis).toBe(true); expect(ortho(10, -100, 10, 80, 100, 500, 300).vis).toBe(false); });
+  it("great-circle arc runs from the start to the end", () => { const a = { lat: 16.5, lng: 80.6 }, b = { lat: 12.97, lng: 77.57 }; const s = arcAt(a, b, 0), e = arcAt(a, b, 1), m = arcAt(a, b, 0.5); expect(s.lat).toBeCloseTo(a.lat, 4); expect(e.lng).toBeCloseTo(b.lng, 4); expect(m.lat).toBeLessThan(a.lat); expect(m.lat).toBeGreaterThan(b.lat); });
+  it("every travel leg of the full tour carries two endpoints so it can open on the globe", async () => { const tl = await buildVideoTimeline({ ...SAMPLE_TRIP, points: SAMPLE_ROUTE_POINTS }, { mode: "full" }); const legs = tl.scenes.filter((s) => s.media.leg); expect(legs.length).toBeGreaterThanOrEqual(3); expect(legs.every((l) => l.media.points!.length === 2 && l.duration >= 6)).toBe(true); });
+});
+
+/* ---------------- v5: genuine 360° chain, local AR models, Edge TTS, Commons origin=*, ffmpeg script ---------------- */
+import { checkPanorama, MAX_PANO_W } from "../src/utils/filmRenderer";
+import { commonsPhoto } from "../src/utils/mediaClient";
+import { LOCAL_MODELS, modelFor } from "../src/data/sampleTripData";
+import { setEdgeSynth } from "../api/_lib/edgeTts";
+import { readFileSync, existsSync, statSync } from "node:fs";
+
+const dims = (map: Record<string, [number, number]>) => { class I { crossOrigin: string | null = null; complete = false; naturalWidth = 0; naturalHeight = 0; onload: (() => void) | null = null; onerror: (() => void) | null = null;
+  set src(u: string) { setTimeout(() => { const d = map[u]; if (!d) return this.onerror?.(); this.complete = true; [this.naturalWidth, this.naturalHeight] = d; this.onload?.(); }, 0); } } vi.stubGlobal("Image", I); };
+describe("Pannellum only gets genuine equirectangular panoramas", () => {
+  it("accepts width ≈ 2 × height, rejects flat photos and tiny images, and reports unreadable files", async () => {
+    dims({ "u/pano": [4000, 2000], "u/flat": [1600, 1067], "u/tiny": [800, 400], "u/almost": [4096, 2100] });
+    expect((await checkPanorama("u/pano")).ok).toBe(true); expect((await checkPanorama("u/flat")).ok).toBe(false); expect((await checkPanorama("u/tiny")).ok).toBe(false); expect((await checkPanorama("u/almost")).ok).toBe(true); expect((await checkPanorama("u/missing")).ok).toBe(false);
+  });
+  it("keeps WebGL-safe sizes: images wider than 4096 px are resampled, others pass through untouched", async () => {
+    dims({ "u/huge": [8000, 4000], "u/ok": [4096, 2048] }); expect(MAX_PANO_W).toBe(4096); const ok = await checkPanorama("u/ok"); expect(ok.resized).toBe(false); expect(ok.url).toBe("u/ok");
+    const toBlob = vi.fn((cb: (b: Blob | null) => void) => cb(new Blob(["x"]))); const ctx = { drawImage: vi.fn() }; const real = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation(((t: string) => { if (t !== "canvas") return real(t); return { width: 0, height: 0, getContext: () => ctx, toBlob } as unknown as HTMLCanvasElement; }) as typeof document.createElement); (URL as unknown as { createObjectURL: () => string }).createObjectURL = () => "blob:resized";
+    const big = await checkPanorama("u/huge"); expect(big).toMatchObject({ ok: true, resized: true, w: 4096, h: 2048, url: "blob:resized" }); expect(ctx.drawImage).toHaveBeenCalled(); vi.restoreAllMocks();
+  });
+  it("viewer: with no genuine panorama it shows ordinary photos labelled 'not a 360° capture' (never a fake ring), and the chain is property → outdoor → sample", async () => {
+    dims({ "https://x/flat.jpg": [1600, 1000], "https://x/p.jpg": [1200, 800] }); const { default: V } = await import("../src/components/Pannellum360Viewer");
+    const host = document.createElement("div"); document.body.appendChild(host); const root = createRoot(host); (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    await act(async () => { root.render(createElement(V, { panoramas: [{ url: "https://x/flat.jpg", label: "flat", kind: "outdoor" }], photos: ["https://x/p.jpg"], title: "Ooty" })); });
+    for (let n = 0; n < 30 && !host.querySelector("[data-testid='pano-photo-fallback']"); n++) await act(async () => { await new Promise((r) => setTimeout(r, 30)); }); 
+    expect(host.querySelector("[data-testid='pano-photo-fallback']")).toBeTruthy(); expect(host.textContent).toMatch(/not a 360° capture/); expect(host.querySelector("[data-testid='hotspot-pills']")).toBeNull(); await act(async () => root.unmount()); host.remove();
+    const { toPanoItems } = await import("../src/utils/mediaClient"); const items = toPanoItems({ panoramas: [{ url: "https://upload.wikimedia.org/a.jpg", title: "A", source: "wikimedia" }, { url: "https://pannellum.org/images/alma.jpg", title: "S", source: "catalog" }], photos: [], hotel_photos: [], sources: { panoramas: "x", photos: "x" }, note: "" }, "https://tour/hotel.jpg");
+    expect(items.map((x) => x.kind)).toEqual(["property", "outdoor", "sample"]);
+  });
+  it("the film treats a non-panorama as a photo: honest badge, no fake 360° sweep", async () => {
+    const { loadFilmAssets } = await import("../src/utils/filmRenderer"); dims({ "https://x/flat.jpg": [1600, 1000] }); const tl = await buildVideoTimeline({ ...SAMPLE_TRIP, assets: { ...SAMPLE_TRIP.assets, panoramas: ["https://x/flat.jpg"] } }, { mode: "teaser" });
+    const A = await loadFilmAssets(tl, 300); expect(A.panoOk!.has("https://x/flat.jpg")).toBe(false); expect([...A.images.values()].every((v) => !!v)).toBe(true);
+  });
+});
+describe("AR models ship in public/ so they never 404", () => {
+  it("every local model exists and is a binary glTF", () => { for (const m of LOCAL_MODELS) { const f = `public${m}`; expect(existsSync(f), f).toBe(true); expect(statSync(f).size).toBeGreaterThan(1000); expect(readFileSync(f).subarray(0, 4).toString("ascii")).toBe("glTF"); } expect(LOCAL_MODELS).toContain(modelFor("Nandi Hills")); expect(modelFor("Goa beach")).toMatch(/^\/models\//); });
+  it("the energizing theme is in public/audio", () => { expect(statSync("public/audio/tripzy-energy-theme.mp3").size).toBeGreaterThan(50_000); });
+});
+describe("Edge TTS: free neural voice first for the trailer, then Sarvam, then the browser", () => {
+  const mp3 = Buffer.alloc(900, 1); const post = (b: unknown) => ttsPOST(new Request("http://x/api/speech", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) }));
+  beforeEach(() => { clearTtsCache(); delete process.env.SARVAM_API_KEY; delete process.env.TTS_PROVIDER; }); afterEach(() => { setEdgeSynth(null); delete process.env.SARVAM_API_KEY; delete process.env.TTS_PROVIDER; });
+  it("serves the trailer from Edge with no key at all, with an energetic prosody", async () => {
+    const seen: string[][] = []; setEdgeSynth(async (_t, voice, rate, pitch) => { seen.push([voice, rate, pitch]); return mp3; }); const r = await post({ text: "Get ready!", language: "en-IN", style: "trailer" }); const j = await r.json();
+    expect(r.status).toBe(200); expect(j).toMatchObject({ mime: "audio/mpeg", provider: "edge" }); expect(Buffer.from(j.audio_base64, "base64").length).toBe(900); expect(seen[0][0]).toMatch(/Expressive|Aria/); expect(parseInt(seen[0][1])).toBeGreaterThan(5); expect(parseInt(seen[0][2])).toBeGreaterThan(0);
+  });
+  it("planner speech stays calm (default rate and pitch)", async () => { const seen: string[][] = []; setEdgeSynth(async (_t, v, rate, pitch) => { seen.push([v, rate, pitch]); return mp3; }); await post({ text: "Your train leaves early.", language: "en-IN" }); expect(seen[0].slice(1)).toEqual(["+0%", "+0Hz"]); });
+  it("when Edge fails it falls through to Sarvam; when both fail the client gets a clean error to use the browser voice", async () => {
+    process.env.SARVAM_API_KEY = "sv"; setEdgeSynth(async () => { throw new Error("blocked"); }); const wavB64 = Buffer.concat([Buffer.alloc(44), Buffer.alloc(100)]).toString("base64");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ audios: [wavB64] }), { status: 200 }))); const r = await post({ text: "Go!", language: "en-IN", style: "trailer" }); expect(r.status).toBe(200); expect((await r.json()).provider).toBe("sarvam");
+    clearTtsCache(); vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 }))); const bad = await post({ text: "Go again!", language: "en-IN", style: "trailer" }); expect(bad.status).toBeGreaterThanOrEqual(500);
+  });
+  it("with Edge unavailable and no Sarvam key it answers 'provider pending' (501) so the client uses the browser voice", async () => { const r = await post({ text: "Hi there", language: "en-IN", style: "trailer" }); expect(r.status).toBe(501); });
+});
+describe("Commons straight from the browser, and the ffmpeg helper", () => {
+  it("queries with origin=* (CORS-safe), an Api-User-Agent, and returns only a real photo", async () => {
+    const urls: string[] = []; const hdrs: Record<string, string>[] = []; vi.stubGlobal("fetch", vi.fn(async (u: string, init?: RequestInit) => { urls.push(String(u)); hdrs.push(init?.headers as Record<string, string>); return new Response(JSON.stringify({ query: { pages: { a: { index: 1, title: "File:Nandi map.jpg", imageinfo: [{ mime: "image/jpeg", width: 2000, height: 1200, thumburl: "https://upload.wikimedia.org/map.jpg" }] }, b: { index: 2, title: "File:Nandi Hills sunrise.jpg", imageinfo: [{ mime: "image/jpeg", width: 3000, height: 2000, thumburl: "https://upload.wikimedia.org/nandi.jpg" }] } } } }), { status: 200 }); }));
+    const u = await commonsPhoto("Nandi Hills landmark India test1"); expect(u).toBe("https://upload.wikimedia.org/nandi.jpg"); expect(urls[0]).toContain("origin=*"); expect(hdrs[0]["Api-User-Agent"]).toMatch(/Tripzy/);
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); })); expect(await commonsPhoto("Nowhere landmark India test2")).toBeNull();
+  });
+  it("ships the optional local ffmpeg stitcher and a quiet dev proxy", () => { expect(readFileSync("scripts/stitch-ffmpeg.mjs", "utf8")).toMatch(/libx264/); expect(JSON.parse(readFileSync("package.json", "utf8")).scripts["film:mp4"]).toMatch(/stitch-ffmpeg/); const v = readFileSync("vite.config.ts", "utf8"); expect(v).toMatch(/proxy\.on\("error"/); expect(v).toMatch(/provider_pending/); });
 });

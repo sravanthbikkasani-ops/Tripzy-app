@@ -3,8 +3,11 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Plane, Train, Hotel, Car, Bus, Bell, Search, ChevronLeft, ChevronRight, Compass, Sparkles, Briefcase, User,
   Heart, MapPin, Locate, Clock, Check, Mic, Send, Phone, AlertTriangle, ExternalLink, MessageCircle, Copy, Loader2, Wifi,
-  Coffee, Waves, Dumbbell, Wind, ParkingCircle, Flower2, Droplets, ArrowUpRight, X, RefreshCw, Navigation, Star, BedDouble, Ticket, Landmark, Utensils, Lock, LogOut, Upload, Plus, Save, Sun, Moon, Share2, ScanLine, GripVertical, Pencil, Trash2, ArrowLeftRight, CloudRain, Undo2, Home, ArrowRight, Glasses, Smartphone, Orbit, Eye, Camera,
+  Coffee, Waves, Dumbbell, Wind, ParkingCircle, Flower2, Droplets, ArrowUpRight, X, RefreshCw, Navigation, Star, BedDouble, Ticket, Landmark, Utensils, Lock, LogOut, Upload, Plus, Save, Sun, Moon, Share2, ScanLine, GripVertical, Pencil, Trash2, ArrowLeftRight, CloudRain, Undo2, Home, ArrowRight, Glasses, Smartphone, Orbit, Eye, Camera, Footprints, Ship, TramFront, Film,
 } from "lucide-react";
+import { commonsPhoto } from "./utils/mediaClient";
+import { DOMESTIC_ID_TYPES, NATIONALITIES, INTL_NOTE, idLabel, isInternationalDest, isInternationalTraveler, validateId } from "./utils/travelerId";
+import { appTripToDirector } from "./utils/tripToDirector";
 import { DndContext, DragOverlay, PointerSensor, TouchSensor, closestCorners, useSensor, useSensors, useDroppable } from "@dnd-kit/core";
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -17,6 +20,9 @@ const PlannerPage = React.lazy(() => import("./pages/PlannerPage"));
 const CheckoutPage = React.lazy(() => import("./pages/CheckoutPage"));
 const PartnerUploadPage = React.lazy(() => import("./pages/PartnerUploadPage"));
 const Immersive360 = React.lazy(() => import("./components/Immersive360"));
+const TripReel = React.lazy(() => import("./components/TripReel"));
+const DestinationImmersive = React.lazy(() => import("./components/DestinationImmersive"));
+const TripImmersivePreview = React.lazy(() => import("./components/TripImmersivePreview"));
 const RoomTour360 = React.lazy(() => import("./components/RoomTour360"));
 const VRCanvas = React.lazy(() => import("./components/VRCanvas"));
 
@@ -263,7 +269,8 @@ function wikiImage(title) {
   wikiMem.set(title, p); return p;
 }
 /* one photo per card: tries the destination's landmarks in order, skips photos another card already shows or that fail to load */
-function DestPhoto({ name, titles, alt = "" }) {
+const KIND_FALLBACK = { beach: ["photo-1512343879784-a960bf40e7f2", "photo-1507525428034-b723cf961d3e", "photo-1590050752117-238cb0fb12b1", "photo-1519046904884-53103b34b206", "photo-1473116763249-2faaef81ccda"], hills: ["photo-1441974231531-c6227db76b6e", "photo-1596422846543-75c6fc197f07", "photo-1470071459604-3b5ec3a7fe05", "photo-1469474968028-56623f02e42e", "photo-1500530855697-b586d89ba3ee", "photo-1433086966358-54859d0ed716", "photo-1501785888041-af3ef285b470"], backwater: ["photo-1602216056096-3b40cc0c9944", "photo-1506744038136-46273834b3fb", "photo-1501785888041-af3ef285b470"], ruins: ["photo-1599661046289-e31897846e41", "photo-1524492412937-b28074a5d7da", "photo-1564507592333-c60657eea523", "photo-1587474260584-136574528ed5", "photo-1477587458883-47145ed94245"] };
+function DestPhoto({ name, titles, alt = "", kind = "hills" }) {
   const [url, setUrl] = useState(""); const [bad, setBad] = useState(0); const badRef = useRef(new Set());
   useEffect(() => {
     let dead = false;
@@ -274,7 +281,12 @@ function DestPhoto({ name, titles, alt = "" }) {
         const owner = wikiClaim.get(u); if (owner && owner !== name) continue;
         wikiClaim.set(u, name); wikiByName.set(name, u); setUrl(u); return;
       }
-      setUrl("");
+      const cu = await commonsPhoto(`${String(name).split(/[&,]/)[0].trim()} ${kind === "beach" ? "beach" : kind === "hills" ? "hill station" : kind === "backwater" ? "backwaters" : "landmark"} India`); if (dead) return; // Wikimedia Commons directly (origin=*, no key)
+      if (cu && !badRef.current.has(cu) && (!wikiClaim.get(cu) || wikiClaim.get(cu) === name)) { wikiClaim.set(cu, name); setUrl(cu); return; }
+      const pool = (KIND_FALLBACK[kind] || KIND_FALLBACK.hills).map(U); const h0 = strHash(name);
+      for (let k = 0; k < pool.length; k++) { const u = pool[(h0 + k) % pool.length]; if (badRef.current.has(u)) continue; const o = wikiClaim.get(u); if (o && o !== name) continue; wikiClaim.set(u, name); setUrl(u); return; }
+      for (let k = 0; k < pool.length; k++) { const u = pool[(h0 + k) % pool.length]; if (!badRef.current.has(u)) { setUrl(u); return; } } // pool exhausted by other cards: reuse rather than leave a blank gradient
+      const { illustration } = await import("./utils/filmRenderer"); if (dead) return; try { setUrl(illustration(String(name)).toDataURL("image/jpeg", 0.85)); } catch { setUrl(""); } // last resort: a drawn scene, never an empty gradient
     })();
     return () => { dead = true; };
   }, [name, titles.join("|"), bad]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -374,6 +386,7 @@ function PhotoImg({ src, alt = "" }) {
   if (i >= list.length) return null;
   return <img key={i} src={list[i]} alt={alt} onError={() => setI((x) => x + 1)} className="absolute inset-0 h-full w-full object-cover" />;
 }
+const Orbit360 = ({ size = 14 }) => (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2" /><ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-25 12 12)" /></svg>);
 const KIND_TINT = { beach: "from-sky-400 to-cyan-700", backwater: "from-emerald-500 to-teal-800", hills: "from-lime-500 to-emerald-800", ruins: "from-amber-500 to-orange-800" };
 function Img({ src, kind = "beach", cls = "", children }) {
   return (
@@ -882,7 +895,8 @@ function MapEmbed({ coords = null, query = "", region = null, fit = null, title 
   return (
     <div className={`relative min-h-[280px] w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 ${cls}`}>
       <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-slate-500"><MapPin size={28} /><span className="text-xs font-semibold">OpenStreetMap</span></div>
-      <iframe key={src} title={title} src={src} onLoad={() => setLoaded(src)} className="absolute inset-0 h-full w-full border-0" />
+      <iframe key={src} title={title} src={src} onLoad={() => setLoaded(src)} className="absolute inset-x-0 top-0 w-full border-0" style={{ height: "calc(100% + 34px)" }} />
+      <a data-testid="osm-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className="absolute bottom-1 left-1 rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">© OpenStreetMap contributors</a>
       {looking || loaded !== src ? (
         <span className="pointer-events-none absolute left-2 top-2 flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-bold text-slate-800 shadow"><Loader2 size={12} className="animate-spin text-blue-700" />{looking ? "Locating exact spot…" : "Loading map…"}</span>
       ) : null}
@@ -1561,7 +1575,7 @@ function sampleTrip(dest, pickup, nights = 3, o = {}) {
     return {
       title: d === 0 ? `Arrive & ${spot}` : `${spot} · Day ${d + 1}`,
       stops: [
-        { time: "09:30 AM", mins: 150, cost: stopCost, name: spot, note: "Suggested from your trip preferences", walk: "Local cab / auto transfer" },
+        { time: "09:30 AM", mins: 150, cost: stopCost, name: spot, note: "" },
         { time: "01:30 PM", mins: 60, cost: stopCost, name: `Lunch near ${spot}`, note: "Local regional restaurant", walk: "5 min walk" },
       ],
     };
@@ -1585,7 +1599,7 @@ const AMEN = [["Pool", Droplets], ["Wi-Fi", Wifi], ["Breakfast", Coffee], ["Beac
 const BUILD_STEPS = ["Reading your destinations & preferences", "Finding transport & stays within budget", "Matching door-to-door connections…", "Calculating exact fare estimates"];
 
 /* ---------- Small UI ---------- */
-const card = "rounded-2xl border border-slate-200 bg-white";
+const card = "rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,.05),0_12px_28px_-16px_rgba(15,23,42,.28)]";
 const inp = "mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-[15px] text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20";
 const grad = "bg-gradient-to-r from-blue-600 to-indigo-600 text-white";
 const Btn = ({ cls = "", ...p }) => <button {...p} className={`flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3.5 font-bold transition active:scale-[.98] disabled:opacity-50 ${cls}`} />;
@@ -1641,42 +1655,90 @@ const Logo = ({ height = 40 }) => {
 /* ---------- App ---------- */
 /* ======================= Draggable itinerary cards ======================= */
 const itemCard = "rounded-2xl border p-4 mb-3 shadow-sm transition-all duration-200 hover:shadow-md border-l-4";
-const TINT = {
-  transit: "bg-gradient-to-r from-sky-50/90 to-blue-50/60 border-blue-200/80 border-l-blue-600 tzc-transit",
-  stay: "bg-gradient-to-r from-indigo-50/90 to-violet-50/60 border-indigo-200/80 border-l-indigo-600 tzc-stay",
-  food: "bg-gradient-to-r from-amber-50/90 to-orange-50/60 border-orange-200/80 border-l-orange-500 tzc-food",
-  sight: "bg-gradient-to-r from-teal-50/90 to-emerald-50/60 border-teal-200/80 border-l-teal-600 tzc-sight",
+const TINT = { /* white editorial cards: a coloured spine says what kind of stop it is */
+  transit: "bg-white border-slate-200 border-l-sky-500 tzc-transit",
+  stay: "bg-white border-slate-200 border-l-violet-500 tzc-stay",
+  food: "bg-white border-slate-200 border-l-orange-500 tzc-food",
+  sight: "bg-white border-slate-200 border-l-emerald-500 tzc-sight",
 };
+const KIND_LABEL = { transit: ["Travel", "text-sky-700"], stay: ["Stay", "text-violet-700"], food: ["Dine", "text-orange-700"], sight: ["Explore", "text-emerald-700"] };
+/* Distinct, recognisable symbol per transport mode (used on the confirm card, itinerary legs and the map) */
+const MODE_STYLE = { flight: [Plane, "bg-sky-100 text-sky-700", "Flight"], train: [Train, "bg-indigo-100 text-indigo-700", "Train"], metro: [TramFront, "bg-fuchsia-100 text-fuchsia-700", "Metro"], bus: [Bus, "bg-emerald-100 text-emerald-700", "Bus"], cab: [Car, "bg-amber-100 text-amber-800", "Cab / Auto"], stay: [BedDouble, "bg-violet-100 text-violet-700", "Stay"], walk: [Footprints, "bg-slate-200 text-slate-700", "Walk"], ferry: [Ship, "bg-cyan-100 text-cyan-700", "Ferry"], place: [MapPin, "bg-rose-100 text-rose-700", "Place"] };
+const modeKey = (t) => { const x = String(t || "").toLowerCase(); return /flight|airport|\bair\b|plane|boarding|indigo|vistara|akasa/.test(x) ? "flight" : /metro/.test(x) ? "metro" : /train|rail|irctc|express|vande|station|\bpnr\b|rajdhani|shatabdi/.test(x) ? "train" : /ferry|boat|ship/.test(x) ? "ferry" : /\bbus\b|volvo|sleeper|redbus|ksrtc|apsrtc|tsrtc/.test(x) ? "bus" : /cab|taxi|auto|ride|\bcar\b|drive|pickup|pick-up|transfer|doorstep|uber|ola|namma/.test(x) ? "cab" : /hotel|resort|stay|check-in|check-out|hostel|homestay|villa/.test(x) ? "stay" : /walk|foot/.test(x) ? "walk" : "place"; };
+function ModeIcon({ text, size = 42, label = false }) {
+  const [I, c, nm] = MODE_STYLE[modeKey(text)];
+  return <span className="inline-flex flex-col items-center gap-0.5"><span title={nm} aria-label={nm} className={`flex shrink-0 items-center justify-center rounded-2xl ${c}`} style={{ width: size, height: size }}><I size={Math.round(size * 0.5)} strokeWidth={2.25} /></span>{label && <span className="text-[10px] font-bold text-slate-600">{nm}</span>}</span>;
+}
+/* Small photo for a stop. Real photo when Wikipedia has one for that exact place, otherwise a category photo; an icon tile shows underneath so there is never an empty box. */
+const STOP_POOL = { food: ["photo-1504674900247-0877df9cc836", "photo-1555939594-58d7cb561ad1", "photo-1414235077428-338989a2e8c0", "photo-1565299624946-b28f40a0ae38"], sight: ["photo-1469474968028-56623f02e42e", "photo-1500530855697-b586d89ba3ee", "photo-1501785888041-af3ef285b470", "photo-1477587458883-47145ed94245", "photo-1506744038136-46273834b3fb"] };
+const strHash = (t) => [...String(t)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
+const stopTitleOf = (name) => String(name || "").replace(/\s*\(.*?\)\s*/g, " ").replace(/^(visit|explore|see|enjoy|sunset at|sunrise at|morning at|evening at|walk (?:to|around|through)|stroll (?:at|through)|drive to|trek to|boat ride at)\s+/i, "").replace(/\s*[-–—,:|].*$/, "").trim();
+const wikiStopMem = new Map();
+function wikiStopThumb(name) {
+  const t = stopTitleOf(name); if (t.length < 4) return Promise.resolve(null); if (wikiStopMem.has(t)) return wikiStopMem.get(t);
+  const key = `tzws1_${t}`; const hit = lsGet(key, null); if (hit?.u !== undefined) { const r0 = Promise.resolve(hit.u || null); wikiStopMem.set(t, r0); return r0; }
+  const words = t.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !["temple", "beach", "market", "local", "visit", "view", "point", "park", "fort"].includes(w) || /temple|beach|fort|palace|falls/.test(w));
+  const p = fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(t.replace(/ /g, "_"))}`, { headers: { Accept: "application/json" } }).then((r) => (r.ok ? r.json() : null)).then((d) => {
+    if (!d || d.type === "disambiguation" || !(d.thumbnail?.source || d.originalimage?.source)) return null;
+    const ttl = String(d.title || "").toLowerCase(); if (!words.some((w) => ttl.includes(w))) return null; // article must really be about this place
+    const base = decodeURIComponent((d.originalimage?.source || d.thumbnail.source).split("/").pop() || ""); if (BAD_WIKI_IMG.test(base)) return null;
+    return d.thumbnail?.source ? d.thumbnail.source.replace(/\/\d+px-/, "/640px-") : d.originalimage.source;
+  }).catch(() => null).then((u) => { lsSet(key, { u: u || "" }); return u; });
+  wikiStopMem.set(t, p); return p;
+}
+/** Which picture theme matches this stop's own wording (beach, temple/fort, hills, backwater, café/food, city) so even the fallback photo is about the same kind of place. */
+const stopTheme = (text) => { const t = String(text || "").toLowerCase(); return /beach|shore|coast|sea\b|surf|bay\b/.test(t) ? "beach" : /lake|backwater|boat|river|dam\b|canal|houseboat|cruise/.test(t) ? "backwater" : /hill|trek|peak|view ?point|ghat|falls|waterfall|forest|garden|park|valley|sunrise|sunset|cave|sanctuary|safari/.test(t) ? "hills" : /temple|fort|palace|ruin|museum|church|mosque|monument|tomb|heritage|gate|stupa|cathedral|basilica/.test(t) ? "ruins" : /cafe|café|restaurant|lunch|dinner|breakfast|biryani|thali|street food|dhaba|bakery|food|snack|eatery|brunch|coffee/.test(t) ? "food" : "city"; };
+const THEME_POOL = { ...KIND_FALLBACK, food: STOP_POOL.food, city: ["photo-1477959858617-67f85cf4f1df", "photo-1514565131-fce0801e5785", "photo-1449824913935-59a10b8d2000", "photo-1480714378408-67cf0d13bc1b"] };
+function StopThumb({ name, kind = "sight", ic, size = 64 }) {
+  const [src, setSrc] = useState(""); const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let dead = false; setFailed(false); setSrc("");
+    if (kind === "transit") return undefined;
+    const pool = (kind === "stay" ? HOTEL_IMGS : (THEME_POOL[stopTheme(`${name} ${ic || ""}`)] || STOP_POOL.sight)).map(U); const fallback = pool[strHash(name) % pool.length];
+    if (kind === "stay") { setSrc(fallback); return undefined; }
+    setSrc(fallback); // themed photo first (instant), replaced by the place's own Wikipedia / Commons picture when there is one
+    wikiStopThumb(name).then((u) => { if (!dead && u) setSrc(u); });
+    return () => { dead = true; };
+  }, [name, kind]);
+  return (
+    <span className="relative flex shrink-0 overflow-hidden rounded-xl bg-slate-100" style={{ width: size, height: size }}>
+      <span className="absolute inset-0 flex items-center justify-center">{kind === "transit" ? <ModeIcon text={`${name} ${ic || ""}`} size={size} /> : <IconBadge text={`${name} ${ic || ""}`} size={size} />}</span>
+      {src && !failed && kind !== "transit" && <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} className="absolute inset-0 h-full w-full object-cover" style={{ imageRendering: "auto" }} />}
+    </span>
+  );
+}
 const accentOf = (t) => (/check-in|check-out|hotel|resort|hostel|stay\b|homestay|villa/i.test(t) ? "stay" : /lunch|dinner|breakfast|cafe|café|restaurant|thali|food|meal|snack|brunch|eatery|dhaba|biryani/i.test(t) ? "food" : "sight");
 const gripPill = "tzp mt-0.5 flex shrink-0 cursor-grab touch-none items-center justify-center rounded-lg bg-white/80 px-1 py-2 text-slate-500 hover:bg-slate-200 hover:text-slate-800 active:cursor-grabbing";
-const actBtn = "tzp flex items-center gap-1 rounded-full bg-white/80 px-2.5 py-1 text-[11px] font-bold text-slate-700 transition-colors hover:bg-blue-50 hover:text-blue-700";
-const actDanger = "flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-1 text-[11px] font-bold text-red-600 transition-colors hover:bg-red-100";
+const actBtn = "tzp flex items-center justify-start gap-1 rounded-full bg-white/80 px-2.5 py-1 text-[11px] font-bold text-slate-700 transition-colors hover:bg-blue-50 hover:text-blue-700";
+const actDanger = "flex items-center justify-start gap-1 rounded-full bg-red-50 px-2.5 py-1 text-[11px] font-bold text-red-600 transition-colors hover:bg-red-100";
 const actRow = "mt-2.5 flex flex-wrap gap-1.5 border-t border-black/5 pt-2.5";
+const actCol = "flex shrink-0 flex-col items-stretch gap-1.5 self-start";
+const FILLER = /^\s*(suggested from your trip preferences|local cab\s*\/\s*auto transfer|suggested (for|by) you|recommended for you)\s*\.?\s*$/i;
+const realText = (t) => String(t || "").split(" · ").map((x) => x.trim()).filter((x) => x && !FILLER.test(x)).join(" · ");
 const pillTime = "rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-extrabold text-blue-800";
 const pillCost = "rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-700";
-function StopView({ s, handle, overlay, onSwap, onRemove, editing, setEditing, form, setForm, onSave }) {
-  const acc = TINT[accentOf(`${s.name} ${s.note || ""}`)];
+function StopView({ s, handle, overlay, onSwap, onRemove, editing, setEditing, form, setForm, onSave, n, last }) {
+  const kd = accentOf(`${s.name} ${s.note || ""}`); const acc = TINT[kd]; const [kl, kc] = KIND_LABEL[kd];
   return (
-    <div data-stop-id={s.id} className={`${itemCard} ${acc} ${overlay ? "!shadow-2xl scale-[1.02] ring-2 ring-blue-500/60" : ""}`}>
-      <div className="flex items-center justify-between gap-2">
-        <span className={pillTime}>{s.time || "Time TBD"} · {s.mins} min</span>
-        <span className={pillCost}>{s.cost ? inr(s.cost) : "Free"}</span>
-      </div>
-      <div className="mt-2 flex items-start gap-2">
-        {handle}
-        <IconBadge text={`${s.name} ${s.note || ""}`} size={40} />
+    <div data-stop-id={s.id} className={`${itemCard} !p-3.5 sm:!p-4 ${acc} ${overlay ? "!shadow-2xl scale-[1.02] ring-2 ring-blue-500/60" : ""}`}>
+      <div className="flex items-start gap-3">
+        {n != null && <div className="flex flex-col items-center self-stretch"><span data-testid="stop-node" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-[11px] font-extrabold text-white ring-4 ring-blue-50">{n}</span>{!last && <span className="mt-1 w-px flex-1 bg-slate-200" />}</div>}
+        <span className="shrink-0 max-sm:hidden"><StopThumb name={s.name} kind={kd} size={72} /></span><span className="shrink-0 sm:hidden"><StopThumb name={s.name} kind={kd} size={80} /></span>
         <div className="min-w-0 flex-1">
-          <div className="font-extrabold text-slate-900">{s.name}</div>
-          {(s.note || s.walk) && <div className="text-xs text-slate-600">{s.note}{s.walk ? `${s.note ? " · " : ""}${s.walk}` : ""}</div>}
-          {s.planB && <div className="mt-1 flex items-start gap-1 rounded-lg bg-amber-50 px-2 py-1 text-[11px] text-amber-900 tzd-bg-amber-500-15 tzd-text-amber-200"><CloudRain size={12} className="mt-0.5 shrink-0" /><span><b>Plan B:</b> {s.planB}</span></div>}
+          <div className={`text-[10px] font-extrabold uppercase tracking-[.14em] ${kc}`}>{kl} · {s.mins} min</div>
+          <div className="font-extrabold leading-snug text-slate-900">{s.name}</div>
+          {(() => { const sub = realText([s.note, s.walk].filter(Boolean).join(" · ")); return sub ? <div className="text-xs text-slate-600">{sub}</div> : null; })()}
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5"><span className={pillTime}>{s.time || "Time TBD"}</span><span className={pillCost}>{s.cost ? inr(s.cost) : "Free"}</span></div>
+          {s.planB && <div className="mt-1.5 flex items-start gap-1 rounded-lg bg-amber-50 px-2 py-1 text-[11px] text-amber-900 tzd-bg-amber-500-15 tzd-text-amber-200"><CloudRain size={12} className="mt-0.5 shrink-0" /><span><b>Plan B:</b> {s.planB}</span></div>}
         </div>
+        {!overlay && !editing ? (
+          <div className={actCol} data-testid="stop-actions">
+            <button type="button" onClick={onSwap} aria-label={`Swap ${s.name}`} className={actBtn}><ArrowLeftRight size={12} />Swap</button>
+            <button type="button" onClick={() => setEditing(true)} aria-label={`Edit ${s.name}`} className={actBtn}><Pencil size={12} />Edit</button>
+            <button type="button" onClick={onRemove} aria-label={`Remove ${s.name}`} className={actDanger}><Trash2 size={12} />Remove</button>
+          </div>) : null}
+        {handle}
       </div>
-      {!overlay && !editing && (
-        <div className={actRow}>
-          <button type="button" onClick={onSwap} aria-label={`Swap ${s.name}`} className={actBtn}><ArrowLeftRight size={12} />Swap</button>
-          <button type="button" onClick={() => setEditing(true)} aria-label={`Edit ${s.name}`} className={actBtn}><Pencil size={12} />Edit</button>
-          <button type="button" onClick={onRemove} aria-label={`Remove ${s.name}`} className={actDanger}><Trash2 size={12} />Remove</button>
-        </div>)}
       {!overlay && editing && (
         <div className="mt-2 space-y-1.5">
           <input aria-label="Stop name" className={inp + " !mt-0"} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Stop name" />
@@ -1689,7 +1751,7 @@ function StopView({ s, handle, overlay, onSwap, onRemove, editing, setEditing, f
     </div>
   );
 }
-function SortableStop({ s, onPatch, onRemove, onSwap, zoneHead }) {
+function SortableStop({ s, onPatch, onRemove, onSwap, zoneHead, n, last }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: s.id });
   const [editing, setEditing] = useState(!!s.fresh); const [form, setForm] = useState({ name: s.name, mins: String(s.mins), cost: String(s.cost || 0) });
   const handle = <button ref={setActivatorNodeRef} type="button" aria-label={`Drag to reorder ${s.name}`} title="Drag the card to reorder" className={gripPill}><GripVertical size={18} /></button>;
@@ -1697,7 +1759,7 @@ function SortableStop({ s, onPatch, onRemove, onSwap, zoneHead }) {
   return (
     <div ref={setNodeRef} {...drag} style={{ transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.35 : 1, cursor: editing ? "auto" : "grab" }}>
       {zoneHead && <div data-zone-head className="mb-1.5 mt-1 flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-wide text-blue-800 tzd-text-blue-300"><MapPin size={12} />{zoneHead}</div>}
-      <StopView s={s} handle={handle} editing={editing} setEditing={setEditing} form={form} setForm={setForm} onSwap={() => onSwap(s)} onRemove={() => onRemove(s.id)}
+      <StopView s={s} n={n} last={last} handle={handle} editing={editing} setEditing={setEditing} form={form} setForm={setForm} onSwap={() => onSwap(s)} onRemove={() => onRemove(s.id)}
         onSave={() => { onPatch(s.id, { name: form.name.trim() || s.name, mins: Math.max(15, Number(form.mins) || s.mins), cost: Math.max(0, Number(form.cost) || 0), fresh: false }); setEditing(false); }} />
     </div>
   );
@@ -1739,7 +1801,7 @@ function DayBoard({ days, labels, onChange, onSwap, showZones }) {
               <button type="button" onClick={() => add(di)} aria-label={`Add a stop to day ${di + 1}`} className="flex items-center gap-1 rounded-full border border-blue-700 px-2.5 py-0.5 text-[11px] font-bold text-blue-700 tzd-border-blue-400 tzd-text-blue-300"><Plus size={12} />Add stop</button></div>
             <SortableContext items={d.stops.map((s) => s.id)} strategy={verticalListSortingStrategy}>
               <DayColumn di={di} empty={!d.stops.length}>
-                {d.stops.map((s, si) => <SortableStop key={s.id} s={s} zoneHead={showZones && s.zone && s.zone !== d.stops[si - 1]?.zone ? s.zone : ""} onPatch={patch} onRemove={remove} onSwap={(x) => onSwap(x, di)} />)}
+                {d.stops.map((s, si) => <SortableStop key={s.id} n={si + 1} last={si === d.stops.length - 1} s={s} zoneHead={showZones && s.zone && s.zone !== d.stops[si - 1]?.zone ? s.zone : ""} onPatch={patch} onRemove={remove} onSwap={(x) => onSwap(x, di)} />)}
               </DayColumn>
             </SortableContext>
           </div>))}
@@ -1756,10 +1818,10 @@ function LegCard({ text, title, sub, meta, badge, onSwap, onEdit, onRemove, hand
       {(meta || badge) && <div className="flex items-center justify-between gap-2">{meta ? <span className={pillTime}>{meta}</span> : <span />}{badge && <span className={pillCost}>{badge}</span>}</div>}
       <div className={`${meta || badge ? "mt-2 " : ""}flex items-start gap-2`}>
         {handle}
-        <IconBadge text={text} size={40} />
-        <div className="min-w-0 flex-1"><div className="font-extrabold text-slate-900">{title}</div><div className="text-xs text-slate-600">{sub}</div></div>
+        <ModeIcon text={`${text} ${title} ${meta || ""}`} size={44} />
+        <div className="min-w-0 flex-1"><div className="font-extrabold text-slate-900">{title}</div>{realText(sub) ? <div className="text-xs text-slate-600">{realText(sub)}</div> : null}</div>
+        {(onSwap || onEdit || onRemove) && <div className={actCol} data-testid="stop-actions">{onSwap && <button type="button" onClick={onSwap} aria-label={`${swapLabel} ${title}`} className={actBtn}><ArrowLeftRight size={12} />{swapLabel}</button>}{onEdit && <button type="button" onClick={onEdit} aria-label={`Edit ${title}`} className={actBtn}><Pencil size={12} />Edit</button>}{onRemove && <button type="button" onClick={onRemove} aria-label={`Remove ${title}`} className={actDanger}><Trash2 size={12} />Remove</button>}</div>}
       </div>
-      {(onSwap || onEdit || onRemove) && <div className={actRow}>{onSwap && <button type="button" onClick={onSwap} aria-label={`${swapLabel} ${title}`} className={actBtn}><ArrowLeftRight size={12} />{swapLabel}</button>}{onEdit && <button type="button" onClick={onEdit} aria-label={`Edit ${title}`} className={actBtn}><Pencil size={12} />Edit</button>}{onRemove && <button type="button" onClick={onRemove} aria-label={`Remove ${title}`} className={actDanger}><Trash2 size={12} />Remove</button>}</div>}
     </div>
   );
 }
@@ -1844,27 +1906,45 @@ function ReadinessBriefing({ id, dest, start, end, nights, pax, modes, stops, no
   useEffect(() => { run(false); /* eslint-disable-next-line */ }, [sig]);
   const view = data || { ai: false, carry: base.carry.map(([item, why]) => ({ item, why })), notCarry: base.notCarry, safety: base.safety, timeline: base.timeline };
   const tick = (k) => setTicked((t) => { const n = { ...t, [k]: !t[k] }; lsSet(`${key}_ticks`, n); return n; });
-  const H = ({ children }) => <div className="mt-3 text-xs font-extrabold uppercase tracking-wide text-blue-800 tzd-text-blue-300">{children}</div>;
+  const [openSec, setOpenSec] = useState({}); /* every section starts collapsed and opens on click */
+  const Sec = ({ k, title, children }) => (<div className="mt-2 rounded-xl border border-slate-200 tzd-border-slate-700" data-testid={`brief-${k}`}>
+    <button type="button" onClick={() => setOpenSec((o) => ({ ...o, [k]: !o[k] }))} aria-expanded={!!openSec[k]} className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-xs font-extrabold uppercase tracking-wide text-blue-800 tzd-text-blue-300">{title}<ChevronRight size={16} className={`shrink-0 transition-transform ${openSec[k] ? "rotate-90" : ""}`} /></button>
+    {openSec[k] && <div className="space-y-1 px-3 pb-3">{children}</div>}</div>);
   const done = view.carry.filter((x) => ticked[x.item]).length;
   return (
     <div className={`${card} space-y-1 p-4 tzd-border-slate-700 tzd-bg-slate-900`} data-testid="readiness-briefing">
       <div className="flex items-center justify-between gap-2"><div className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900"><Sparkles size={16} className="text-blue-700" />AI Trip Concierge &amp; Readiness Briefing</div>
         <button type="button" onClick={() => run(true)} disabled={busy} className="rounded-lg border border-blue-700 px-2 py-1 text-[11px] font-bold text-blue-800 disabled:opacity-50">{busy ? "Preparing…" : data ? "Refresh" : "Retry AI"}</button></div>
       <p className="text-xs text-slate-600">Tailored to {String(dest).split(",")[0]}, your dates and {(modes || []).join(" + ") || "your transport"}.</p>
+      <p data-testid="brief-source" className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${data?.ai ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900"}`}>{data?.ai ? "Live AI briefing (Gemini)" : "Standard checklist · offline fallback, not AI-tailored"}</p>
       {busy && !data && <p className="text-xs font-semibold text-blue-800">Your concierge is preparing the AI briefing… showing the standard one meanwhile.</p>}
       {err && <p className="rounded-lg bg-amber-100 px-3 py-2 text-xs font-semibold text-amber-900">The AI concierge couldn't tailor this briefing: {err}. Showing the standard briefing for your trip instead.</p>}
-      <H>What to carry · {done}/{view.carry.length} packed</H>
+      <Sec k="carry" title={<>What to carry · {done}/{view.carry.length} packed</>}>
+
       <ul className="space-y-1">{view.carry.map((x) => (<li key={x.item}><label className="flex items-start gap-2 text-sm font-semibold text-slate-900"><input type="checkbox" checked={!!ticked[x.item]} onChange={() => tick(x.item)} className="mt-1 h-4 w-4 shrink-0 accent-blue-700" /><span className={ticked[x.item] ? "line-through opacity-60" : ""}>{x.item}{x.why && <span className="block text-xs font-normal text-slate-600">{x.why}</span>}</span></label></li>))}</ul>
-      <H>What not to carry</H>
+      
+      </Sec>
+      <Sec k="notcarry" title={<>What not to carry</>}>
+
       <ul className="space-y-1">{view.notCarry.map((x) => (<li key={x.item} className="rounded-lg bg-red-50 px-3 py-1.5 text-sm text-red-900 tzd-bg-red-500-15 tzd-text-red-200"><span className="font-bold">{x.item}</span>{x.why && <span className="block text-xs">{x.why}</span>}</li>))}</ul>
       <p className="text-[11px] text-slate-500">Rules change. Confirm the latest baggage and prohibited-item rules with your airline, IRCTC or operator before you travel.</p>
-      <H>Safety guidelines &amp; local rules</H>
+      
+      </Sec>
+      <Sec k="safety" title={<>Safety guidelines &amp; local rules</>}>
+
       <ul className="list-disc space-y-1 pl-5 text-sm text-slate-900">{view.safety.map((x) => <li key={x}>{x}</li>)}</ul>
-      <H>Step-by-step: departure to return</H>
+      
+      </Sec>
+      <Sec k="steps" title={<>Step-by-step: departure to return</>}>
+
       <ol className="space-y-2">{view.timeline.map((x, i) => (<li key={i} className="flex gap-3"><span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs font-extrabold text-white">{i + 1}</span><span className="text-sm text-slate-900"><span className="block text-[11px] font-bold uppercase tracking-wide text-slate-500">{x.when}</span><span className="font-bold">{x.title}</span>{x.detail && <span className="block text-xs text-slate-600">{x.detail}</span>}</span></li>))}</ol>
-      <H>Emergency contacts</H>
+      
+      </Sec>
+      <Sec k="emergency" title={<>Emergency contacts</>}>
+
       <div className="grid grid-cols-2 gap-2">{EMERGENCY.map(([l, n]) => (<a key={l} href={`tel:${n}`} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900"><span className="block text-slate-600">{l}</span><span className="text-base font-extrabold text-blue-800">{n}</span></a>))}
         <a href={`https://wa.me/${CONCIERGE_WHATSAPP}`} target="_blank" rel="noreferrer" className="col-span-2 rounded-lg bg-emerald-600 px-3 py-2 text-center text-sm font-extrabold text-white">Tripzy concierge on WhatsApp</a></div>
+      </Sec>
     </div>
   );
 }
@@ -1935,7 +2015,8 @@ function TripzyInner() {
   const [customOpen, setCustomOpen] = useState(false); const [cName, setCName] = useState(""); const [cArea, setCArea] = useState(""); const [cRate, setCRate] = useState("");
   const [chips, setChips] = useState({ price: true, stars: false, beach: false, pool: false, budget: false });
   const [email, setEmail] = useState(""); const [phone, setPhone] = useState(""); const [paxList, setPaxList] = useState([]);
-  const [dark, setDark] = useState(() => { try { const v = localStorage.getItem("tripzy_theme"); if (v) return v === "dark"; } catch { /* storage blocked */ } try { return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches); } catch { return false; } });
+  const [dark, setDark] = useState(false); /* Always boots in White / Light mode: prefers-color-scheme and any stored "dark" flag are ignored. Dark only when the traveller switches it on during this session. */
+  useEffect(() => { try { document.documentElement.classList.remove("dark"); document.documentElement.style.colorScheme = "light"; if (localStorage.getItem("tripzy_theme") === "dark") localStorage.setItem("tripzy_theme", "light"); } catch { /* storage blocked */ } }, []);
   const setTheme = useCallback((v) => { setDark(!!v); try { localStorage.setItem("tripzy_theme", v ? "dark" : "light"); } catch { /* storage blocked */ } }, []);
   const toggleTheme = useCallback(() => setDark((d) => { const n = !d; try { localStorage.setItem("tripzy_theme", n ? "dark" : "light"); } catch { /* storage blocked */ } return n; }), []);
   useEffect(() => { try { document.body.style.backgroundColor = dark ? "#020617" : ""; document.documentElement.style.colorScheme = dark ? "dark" : "light"; document.documentElement.classList.toggle("dark", dark); } catch { /* no DOM */ } }, [dark]);
@@ -1945,7 +2026,7 @@ function TripzyInner() {
   const [saving, setSaving] = useState(false);
   const [city, setCity] = useState("Goa"); const [cityIn, setCityIn] = useState("");
   const [stays, setStays] = useState([]); const [staysBusy, setStaysBusy] = useState(false); const [staysNote, setStaysNote] = useState(null);
-  const [search, setSearch] = useState(""); const [moreOpen, setMoreOpen] = useState({ trending: false, weekend: false }); const [immersive, setImmersive] = useState(null); const [xrStay, setXrStay] = useState(null);
+  const [search, setSearch] = useState(""); const [moreOpen, setMoreOpen] = useState({ trending: false, weekend: false }); const [vw, setVw] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1024)); useEffect(() => { const h = () => setVw(window.innerWidth); window.addEventListener("resize", h); return () => window.removeEventListener("resize", h); }, []); const [immersive, setImmersive] = useState(null); const [xrStay, setXrStay] = useState(null);
   const [tm, setTm] = useState("Buses"); const [tFrom, setTFrom] = useState("Bengaluru"); const [tTo, setTTo] = useState("Goa");
   const [tDate, setTDate] = useState(() => new Date(Date.now() + 864e5).toISOString().slice(0, 10)); const [tRet, setTRet] = useState(""); const [tPax, setTPax] = useState("2");
   const [tRes, setTRes] = useState([]); const [tBusy, setTBusy] = useState(false); const [tNote, setTNote] = useState(null);
@@ -2033,7 +2114,7 @@ function TripzyInner() {
   const act = booking?.itinerary_json?.journey ? booking.itinerary_json : trip;
   const cartNow = cart || { ...trip, kind: "plan", destination: dest, dates };
   const paxN = Math.min(12, Math.max(1, Math.round(Number(cartNow.travelers || adults)) || 1));
-  const blankPax = { name: "", age: "", gender: "", idType: "Aadhaar", idNumber: "" };
+  const tripIntl = isInternationalDest(`${cartNow.destination || ""} ${dest || ""}`); const blankPax = { name: "", age: "", gender: "", nationality: "Indian", idType: "", idNumber: "" };
   const paxAt = (i) => ({ ...blankPax, ...(paxList[i] || {}) });
   const setPax = (i, k, v) => setPaxList((l) => { const n = Array.from({ length: paxN }, (_, x) => ({ ...blankPax, ...(l[x] || {}) })); n[i] = { ...n[i], [k]: v }; return n; });
   const phone10 = String(phone).replace(/\D/g, "").slice(-10);
@@ -2045,11 +2126,7 @@ function TripzyInner() {
       if (x.name.trim().length < 2) return who + "enter the full name as on the ID.";
       const age = Number(x.age); if (!(age >= 1 && age <= 120)) return who + "enter a valid age.";
       if (!x.gender) return who + "select a gender.";
-      const id = x.idNumber.replace(/\s+/g, "").toUpperCase();
-      if (x.idType === "Aadhaar" && !/^\d{12}$/.test(id)) return who + "Aadhaar must be 12 digits.";
-      if (x.idType === "PAN" && !/^[A-Z]{5}\d{4}[A-Z]$/.test(id)) return who + "PAN looks like ABCDE1234F.";
-      if (x.idType === "Passport" && !/^[A-Z0-9]{6,9}$/.test(id)) return who + "enter a valid passport number.";
-      if (!["Aadhaar", "PAN", "Passport"].includes(x.idType) && id.length < 5) return who + "enter the ID number.";
+      const e = validateId(x.idType, x.idNumber, isInternationalTraveler(tripIntl, x.nationality)); if (e) return who + e; // the ID is optional: only a filled-in number is checked
     }
     return "";
   };
@@ -2251,7 +2328,7 @@ Return ONLY valid JSON matching this exact schema:
       live_update_note: lock ? "Quote requested with a ₹99 refundable lock-in token. Final fare & seat availability confirmed by Tripzy before payment." : STATUS_NOTE.verifying_availability,
     };
     /* Passenger manifest + auto-generated management segments + readable approved plan, saved at the exact moment of booking */
-    const ij = row.itinerary_json; const passengers = Array.from({ length: paxN }, (_, i) => { const x = paxAt(i); return { index: i + 1, lead: i === 0, name: x.name.trim(), age: Number(x.age), gender: x.gender, id_type: x.idType, id_number: x.idNumber.replace(/\s+/g, "").toUpperCase(), ...(i === 0 ? { phone: row.phone, email: email.trim() } : {}) }; });
+    const ij = row.itinerary_json; const passengers = Array.from({ length: paxN }, (_, i) => { const x = paxAt(i); return { index: i + 1, lead: i === 0, name: x.name.trim(), age: Number(x.age), gender: x.gender, nationality: x.nationality, international: isInternationalTraveler(tripIntl, x.nationality), id_type: isInternationalTraveler(tripIntl, x.nationality) ? "Passport" : x.idType, id_number: x.idNumber.replace(/\s+/g, "").toUpperCase(), ...(i === 0 ? { phone: row.phone, email: email.trim() } : {}) }; });
     ij.passengers = passengers; ij.contact = { phone: row.phone, email: email.trim() }; ij.userNotes = cartNow.kind === "plan" ? wish : ""; ij.returnBoardingPoint = row.return_boarding_point || "";
     const managed = buildSegments(c, ij);
     const summary = planSummary(c, ij, managed, { destination: row.destination, dates: row.dates, travelers: row.travelers_count, pickup: row.pickup_location, boarding: row.boarding_point, returnBoarding: row.return_boarding_point, notes: ij.userNotes });
@@ -2609,11 +2686,8 @@ Return ONLY valid JSON matching this exact schema:
         <div className="flex items-center justify-between px-4 py-3"><Logo /><div className="flex items-center gap-2"><Round onClick={() => jump("trip")} label="Notifications"><Bell size={18} /></Round></div></div>
         {resumeEl}
         <div className="w-full">
-        <div className="flex justify-between px-5 py-2 md:justify-center md:gap-16">
-          {CATS.slice(0, 3).map(([l, I, c]) => (<button key={l} onClick={() => cat(l)} className="flex flex-col items-center gap-1.5 text-xs font-semibold text-slate-900"><span className={`rounded-full p-4 ${c}`}><I size={22} /></span>{l}</button>))}
-        </div>
-        <div className="flex justify-center gap-10 px-5 py-2">
-          {CATS.slice(3).map(([l, I, c]) => (<button key={l} onClick={() => cat(l)} className="flex flex-col items-center gap-1.5 text-xs font-semibold text-slate-900"><span className={`rounded-full p-4 ${c}`}><I size={22} /></span>{l}</button>))}
+        <div data-testid="cat-row" className="mx-auto flex max-w-5xl flex-wrap justify-center gap-x-4 gap-y-3 px-5 py-2 md:flex-nowrap md:justify-between md:gap-x-10 lg:gap-x-16">
+          {CATS.map(([l, I, c]) => (<button key={l} onClick={() => cat(l)} className="flex w-[27%] flex-col items-center gap-1.5 text-xs font-semibold text-slate-900 md:w-auto md:text-sm"><span className={`rounded-full p-4 md:p-5 ${c}`}><I size={22} /></span>{l}</button>))}
         </div>
         <div className={`${card} mx-4 mt-3 flex items-center gap-2 px-3`}><Search size={18} className="text-slate-500" />
           <input className="w-full py-3.5 text-[15px] text-slate-900 outline-none placeholder:text-slate-500" value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === "Enter" && search.trim() && openStays(target)} placeholder="Where to? Any Indian city, town or PIN code" /></div>
@@ -2629,18 +2703,17 @@ Return ONLY valid JSON matching this exact schema:
           const trending = DEST.map((d) => { const rk = roadKmTo(here, d); return { ...d, rk, fare: realStartingFare(d, rk) }; });
           const weekend = WEEKEND_SPOTS.map((d) => { const rk = roadKmTo(here, d); return { ...d, rk, fare: realStartingFare(d, rk) }; }).filter((d) => d.rk <= 300).sort((a, b) => a.rk - b.rk);
           const gridCls = "mx-auto flex w-full max-w-6xl flex-wrap items-stretch gap-4 px-4 pb-3 pt-3";
-          const FIRST = 4; const shown = (list, k) => (moreOpen[k] ? list : list.slice(0, FIRST));
+          const cols = vw >= 1024 ? 4 : vw >= 768 ? 3 : 2; const FIRST = cols * 2 - 1; /* two full rows minus one slot: "+ More" always sits inline, right of the last visible card */ const shown = (list, k) => (moreOpen[k] ? list : list.slice(0, FIRST));
           const MoreBtn = ({ k, total }) => (total > FIRST ? <button type="button" onClick={() => setMoreOpen((m) => ({ ...m, [k]: !m[k] }))} aria-expanded={!!moreOpen[k]} aria-label={moreOpen[k] ? "Show fewer" : `Show ${total - FIRST} more`} className="inline-flex items-center gap-1 self-center rounded-full border border-blue-700 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 shadow-sm">{moreOpen[k] ? "Show less" : "+ More"}</button> : null);
-          const pv360 = (d, e) => { e.stopPropagation(); setImmersive({ title: d.name, photos: [], loading: true }); destPhotos(d.name).then((photos) => setImmersive({ title: d.name, photos, labels: wikiTitlesOf(d.name).map((t) => t.replace(/_/g, " ").replace(/,.*/, "")) })); };
-          const cardShell = (d, onOpen, children) => (<div key={d.name} role="button" tabIndex={0} data-dest-card={d.name} onClick={onOpen} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen())} className={cardCls(d.name, d.kind)}>{children}
-            <button type="button" onClick={(e) => pv360(d, e)} aria-label={`Try ${d.name} in 360, AR and VR`} className="absolute right-3 top-12 z-10 flex items-center gap-1 rounded-full bg-white/90 px-2.5 py-1 text-[10px] font-extrabold text-blue-900 shadow"><Orbit size={12} />360° / AR / VR</button></div>);
+          const pv360 = (d, e) => { e?.stopPropagation?.(); setImmersive({ title: d.name, photos: [] }); };
+          const cardShell = (d, onOpen, children) => (<div key={d.name} role="button" tabIndex={0} data-dest-card={d.name} onClick={onOpen} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen())} className={cardCls(d.name, d.kind)}>{children}</div>);
           const cardCls = (n, kind) => `relative block h-72 w-[calc(50%-0.5rem)] cursor-pointer overflow-hidden rounded-2xl bg-gradient-to-br text-left md:h-80 md:w-[calc(33.333%-0.75rem)] lg:w-[calc(25%-0.75rem)] ${DEST_BG[n] || WEEKEND_BG[kind] || "from-sky-400 to-blue-900"}`;
           return (<>
             <div className="mx-auto w-full max-w-6xl px-4 pt-6"><h2 className="text-xl font-extrabold text-slate-900">Trending Destinations</h2><p className="text-sm text-slate-500">Your next great Indian escape. Fares are estimates from {originCity}.</p></div>
             <div className={gridCls}>
               {shown(trending, "trending").map((d) => (
                 cardShell(d, () => openStays(d.name), <>
-                  <DestPhoto name={d.name} titles={wikiTitlesOf(d.name)} />
+                  <DestPhoto name={d.name} titles={wikiTitlesOf(d.name)} kind={d.kind} />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-transparent" />
                   <span className="absolute left-3 top-3 rounded-full bg-white/20 px-3 py-1 text-[10px] font-extrabold tracking-wide text-white ring-1 ring-white/50 backdrop-blur">{d.nights} NIGHTS</span>
                   <div className="absolute inset-x-3 bottom-3 text-white">
@@ -2660,7 +2733,7 @@ Return ONLY valid JSON matching this exact schema:
             <div className={gridCls}>
               {shown(weekend, "weekend").map((d) => (
                 cardShell(d, () => { setDest(d.name); go("plan"); }, <>
-                  <DestPhoto name={d.name} titles={wikiTitlesOf(d.name)} />
+                  <DestPhoto name={d.name} titles={wikiTitlesOf(d.name)} kind={d.kind} />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-transparent" />
                   <span className="absolute left-3 top-3 rounded-full bg-white/20 px-3 py-1 text-[10px] font-extrabold tracking-wide text-white ring-1 ring-white/50 backdrop-blur">{d.nights} {d.nights > 1 ? "NIGHTS" : "NIGHT"}</span>
                   <span className="absolute right-3 top-3 rounded-full bg-black/55 px-2.5 py-1 text-[10px] font-extrabold text-white backdrop-blur">{d.rk} km · ~{Math.max(1, Math.round(d.rk / (d.ghat ? 40 : 50)))}h</span>
@@ -2799,7 +2872,7 @@ Return ONLY valid JSON matching this exact schema:
           <div className="mt-1 grid grid-cols-4 gap-1.5">{["Couple", "Family", "Friends", "Student"].map((g) => (<button key={g} onClick={() => setGroup(g)} className={`rounded-full border py-2 text-xs font-semibold ${group === g ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 text-slate-900"}`}>{g}</button>))}</div></div>}
         <Err />
       </div>
-      <div className="fixed bottom-[68px] left-1/2 z-30 w-full max-w-md md:max-w-4xl -translate-x-1/2 border-t border-slate-200 bg-white px-4 pb-2 pt-2.5 shadow-sm"><Primary onClick={build}>Build Trip →</Primary></div>
+      <div className="fixed bottom-[68px] left-1/2 z-30 w-full max-w-md md:max-w-4xl -translate-x-1/2 border-t border-slate-200 bg-white px-4 pb-2 pt-2.5 shadow-sm"><button type="button" onClick={() => setImmersive({ title: String(dest || "Your destination"), photos: [] })} aria-label={`Open ${String(dest || "destination").split(",")[0]} in 360° VR`} data-testid="open-360" className="absolute -top-14 right-4 flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white text-blue-800 shadow-lg"><Orbit360 size={22} /></button><Primary onClick={build}>Build Trip →</Primary></div>
     </div>
   );
 
@@ -2838,8 +2911,13 @@ Return ONLY valid JSON matching this exact schema:
             return (
               <div className={`${card} mt-2 p-3`}>
                 <div className="text-xs font-bold text-emerald-700">● {m.sug.note || "Suggested update"}</div>
+                <div className="mt-1 flex items-start gap-3">
+                  {m.sug.kind !== "transport" && <StopThumb name={m.sug.name} kind={m.sug.kind === "stay" ? "stay" : accentOf(`${m.sug.name} ${m.sug.note || ""}`) === "food" ? "food" : "sight"} size={72} />}
+                  <div className="min-w-0 flex-1">
                 <div className="font-extrabold text-slate-900">{m.sug.name}</div>
                 <div className="text-xs text-slate-600">{m.sug.kind === "transport" ? `${m.sug.mode} · ` : ""}{m.sug.area || m.sug.walk || ""} · {inr(m.sug.cost)}{m.sug.kind === "stay" && m.sug.perNight ? ` (${inr(m.sug.perNight)}/night)` : ""}</div>
+                  </div>
+                </div>
                 {pv.ok
                   ? <div className={`mt-1 text-xs font-bold ${pv.over ? "text-amber-700" : "text-emerald-700"}`}>New trip total {inr(pv.trip.totalCost)}{chatCtx.budget ? (pv.over ? ` · ${inr(pv.trip.totalCost - chatCtx.budget)} over budget` : " · within budget") : ""}</div>
                   : <div className="mt-1 text-xs font-bold text-amber-700">{pv.msg}</div>}
@@ -2894,7 +2972,6 @@ Return ONLY valid JSON matching this exact schema:
           <div className={`${card} space-y-2 p-3 tzd-border-slate-700 tzd-bg-slate-900`}>
             <div className="text-xs font-extrabold uppercase tracking-wide text-blue-800 tzd-text-blue-300">Ask the Agent · one tap edits your plan</div>
             <AgentChips onPick={askAgent} busy={chatBusy} />
-            <button type="button" onClick={() => go("studio")} className="mt-1 w-full rounded-xl border border-blue-700 bg-white py-2 text-sm font-extrabold text-blue-800">Open in Tripzy Studio · trailer, 360° & AR</button>
           </div>
           {(() => {
             const B = Number(budget) || 0;
@@ -2962,7 +3039,7 @@ Return ONLY valid JSON matching this exact schema:
                                 <div><div className="text-sm font-extrabold text-blue-800">{inr(opt.perNight)}<span className="text-[10px] font-bold text-slate-500">/night</span></div><div className="text-[10px] text-slate-500">{inr(opt.totalStay)} · {nights} night{nights > 1 ? "s" : ""}{rooms > 1 ? ` · ${rooms} rooms` : ""}</div></div>
                                 {!isFixed && chip(projS(idx))}
                               </div>
-                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><button type="button" onClick={() => { setGalIdx(0); setInspectStay(idx); }} className="text-xs font-bold text-blue-700 underline">View Room Visuals</button><button type="button" onClick={() => { const gl = hotelGallery(opt, idx); setImmersive({ title: opt.name, photos: gl.map((g) => g.src[0]), labels: gl.map((g) => g.label), panorama: opt.panorama }); }} className="inline-flex items-center gap-1 text-xs font-bold text-indigo-700"><Orbit size={12} />360° / AR / VR</button></div>
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><button type="button" onClick={() => { setGalIdx(0); setInspectStay(idx); }} className="text-xs font-bold text-blue-700 underline">View Room Visuals</button><button type="button" onClick={() => { const gl = hotelGallery(opt, idx); setImmersive({ title: opt.name, photos: gl.map((g) => g.src[0]), labels: gl.map((g) => g.label), panorama: opt.panorama }); }} className="inline-flex items-center gap-1 text-xs font-bold text-indigo-700"><Orbit360 size={13} />360° / AR / VR</button></div>
                               <button type="button" disabled={locked} onClick={() => fixStay(idx)} className={`w-full rounded-xl py-2 text-sm font-bold ${isFixed ? "bg-emerald-600 text-white" : locked ? "bg-slate-200 text-slate-500" : "bg-blue-800 text-white"}`}>
                                 {isFixed ? "Fixed ✓" : locked ? "Tap Change Hotel first" : "Select Hotel"}
                               </button>
@@ -2998,7 +3075,7 @@ Return ONLY valid JSON matching this exact schema:
                         <Img src={gal[galIdx].src} kind="backwater" cls="h-48 w-full rounded-2xl">
                           <span className="absolute bottom-2 left-3 text-sm font-bold text-white">{gal[galIdx].label}</span>
                         </Img>
-                        <button type="button" onClick={() => setImmersive({ title: o.name, photos: gal.map((g) => g.src[0]), labels: gal.map((g) => g.label), panorama: o.panorama })} data-testid="try-before-use" className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-700 to-blue-700 py-2.5 text-sm font-extrabold text-white"><Orbit size={16} />Try It Before Use — AR / VR / 360°</button>
+                        <button type="button" onClick={() => setImmersive({ title: o.name, photos: gal.map((g) => g.src[0]), labels: gal.map((g) => g.label), panorama: o.panorama })} data-testid="try-before-use" className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-700 to-blue-700 py-2.5 text-sm font-extrabold text-white"><Orbit360 size={16} />Try It Before Use — AR / VR / 360°</button>
                         {o.panorama && <button type="button" onClick={() => setXrStay({ hotel_name: o.name, room_name: o.roomType || "Room", panorama_url: o.panorama, is_360_verified: true, photos: [] })} data-testid="partner-360" className="mt-1.5 flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-700 bg-white py-2 text-xs font-extrabold text-indigo-800">Partner 360° tour + headset VR (WebXR)</button>}
                         <div className="mt-2 grid grid-cols-4 gap-2">
                           {gal.map((g, gi) => (
@@ -3094,19 +3171,30 @@ Return ONLY valid JSON matching this exact schema:
     return (
       <div className="pb-6"><Bar title="Confirm Your Trip" onBack={back} />
         <div className="space-y-3 px-4">
-          <div className={`${card} p-4`}>
-            <div className="font-extrabold text-slate-900">{trip.title}</div>
-            <div className="text-sm text-slate-600">{trip.subtitle} · {dates} · {adults} Traveler{Number(adults) > 1 ? "s" : ""} · {group}</div>
-            {chosenTr && <div className="mt-2 text-xs font-bold text-blue-800">Transport: {chosenTr.mode} — {chosenTr.name} ({inr(chosenTr.totalFare)})</div>}
-            {chosenSt && !trip.noStay && <div className="mt-0.5 text-xs font-bold text-emerald-800">{trip.selectedStayFixed ? "Fixed Stay" : "Planned Stay"} · {chosenSt.name} ({inr(chosenSt.totalStay)})</div>}
+          <div data-testid="confirm-card" className={`${card} overflow-hidden`}>
+            <div className="bg-gradient-to-r from-blue-700 to-indigo-700 px-4 py-3 text-white">
+              <div className="text-[10px] font-extrabold uppercase tracking-[.16em] text-sky-200">{trip.oneWay ? "One-way plan" : "Round-trip plan"} · ready to confirm</div>
+              <div className="font-black leading-snug">{trip.title}</div>
+              <div className="text-xs text-white/85">{trip.subtitle} · {dates} · {adults} Traveler{Number(adults) > 1 ? "s" : ""} · {group}</div></div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-slate-100 px-4 py-3">
+              {[...new Set([...trip.journey, ...RJ].map((j) => modeKey(`${j.t} ${j.s} ${trip.mode || ""}`)))].filter((k) => k !== "place").map((k) => (<span key={k} className="flex items-center gap-1.5 text-xs font-bold text-slate-700"><ModeIcon text={k === "stay" ? "hotel" : k === "cab" ? "cab" : k} size={30} />{MODE_STYLE[k][2]}</span>))}
+              <span className="ml-auto text-sm font-black text-blue-800">~{inr(trip.totalCost)}</span></div>
+            <div className="space-y-1 px-4 py-3">
+              {chosenTr && <div className="flex items-center gap-2 text-xs font-bold text-slate-800"><ModeIcon text={chosenTr.mode} size={26} /><span className="min-w-0 flex-1 truncate">{chosenTr.mode} — {chosenTr.name}</span><span className="text-blue-800">{inr(chosenTr.totalFare)}</span></div>}
+              {chosenSt && !trip.noStay && <div className="flex items-center gap-2 text-xs font-bold text-slate-800"><ModeIcon text="hotel stay" size={26} /><span className="min-w-0 flex-1 truncate">{trip.selectedStayFixed ? "Fixed stay" : "Planned stay"} · {chosenSt.name}</span><span className="text-emerald-800">{inr(chosenSt.totalStay)}</span></div>}</div>
           </div>
-          <div className={`${card} p-4`}><div className="mb-2 font-extrabold text-slate-900">Outbound journey · {dlabel(ci)}</div>
-            {trip.journey.map((j, i) => (<div key={i} className="flex items-center gap-3 py-2"><IconBadge text={`${j.t} ${j.s} ${i === 1 ? trip.mode || "" : ""}`} size={42} /><div><div className="text-sm font-bold text-slate-900">{j.t}</div><div className="text-xs text-slate-600">{j.s}</div></div></div>))}</div>
-          {RJ.length > 0 && (
-            <div className={`${card} p-4`}><div className="mb-2 font-extrabold text-slate-900">Return journey · {co ? dlabel(co) : "Return"}</div>
-              {RJ.map((j, i) => (<div key={i} className="flex items-center gap-3 py-2"><IconBadge text={`${j.t} ${j.s}`} size={42} /><div><div className="text-sm font-bold text-slate-900">{j.t}</div><div className="text-xs text-slate-600">{j.s}</div></div></div>))}</div>
-          )}
+          {[["Outbound journey · " + dlabel(ci), trip.journey, true], ...(RJ.length ? [["Return journey · " + (co ? dlabel(co) : "Return"), RJ, false]] : [])].map(([ttl, legs, isOut]) => (
+            <div key={ttl} className={`${card} p-4`}><div className="mb-2 font-extrabold text-slate-900">{ttl}</div>
+              {legs.map((j, i) => (<div key={i} className="flex gap-3">
+                <div className="flex flex-col items-center"><ModeIcon text={`${j.t} ${j.s} ${isOut && i === 1 ? trip.mode || "" : ""}`} size={42} label />{i < legs.length - 1 && <span className="my-1 w-px flex-1 bg-slate-200" />}</div>
+                <div className="min-w-0 flex-1 pb-3 pt-1"><div className="text-sm font-bold text-slate-900">{j.t}</div><div className="text-xs text-slate-600">{j.s}</div></div></div>))}</div>))}
           {BudgetCard()}
+          {(() => {
+            const modeWord = /flight|air/i.test(trip.mode || "") ? "airport" : /bus/i.test(trip.mode || "") ? "bus stand" : "railway station"; const dn0 = String(trip.subtitle || dest).split(",")[0];
+            const d2d = [{ label: `Home · ${pickup}`, query: pickup, ic: "home pickup" }, { label: `Boarding Station · ${liveBoarding || pickup}`, query: `${String(liveBoarding || pickup).split(",")[0]} ${modeWord}`, ic: "train station" }, { label: `Destination Station · ${dn0}`, query: `${dn0} ${modeWord}`, ic: "train station" }, ...(chosenSt && !trip.noStay ? [{ label: `Hotel · ${chosenSt.name}`, query: `${chosenSt.name}, ${dn0}`, ic: "hotel stay" }] : [])];
+            const input = appTripToDirector(trip, { dest: trip.subtitle || dest, origin: pickup, dates, travellers: Number(adults) || 1, stay: chosenSt && !trip.noStay ? { ...chosenSt, photos: arr(chosenSt.photos) } : undefined, routePoints: d2d });
+            return Lazy(<TripImmersivePreview trip={input} resolve={geoCode} onStudio={() => go("studio")} />);
+          })()}
           <ReadinessBriefing id={`draft_${trip.subtitle || dest}_${isoDay(ci)}`} dest={trip.subtitle || dest} start={ci} end={co || new Date(+ci + 864e5 * Math.max(1, trip.nights || 1))} nights={trip.nights || nights} pax={adults} modes={briefModes({ ...trip, mode: chosenTr?.mode })} stops={briefStops(trip)} />
           <div className={`${card} flex items-center justify-between p-3`}><span className="text-sm font-bold text-slate-900">Free cancellation until {dlabel(new Date(ci.getTime() - 7 * 864e5))}</span><span className="rounded-full bg-emerald-100 px-2 py-1 text-xs font-bold text-emerald-900">Included</span></div>
           <Primary onClick={() => go("passenger")}>Proceed to Payment →</Primary></div></div>
@@ -3149,11 +3237,17 @@ Return ONLY valid JSON matching this exact schema:
             <div className="grid grid-cols-2 gap-2">
               <Fld label="Age"><input aria-label={`Traveler ${i + 1} age`} inputMode="numeric" className={inp} value={x.age} onChange={(e) => setPax(i, "age", e.target.value.replace(/\D/g, "").slice(0, 3))} placeholder="24" /></Fld>
               <Fld label="Gender"><select aria-label={`Traveler ${i + 1} gender`} className={inp} value={x.gender} onChange={(e) => setPax(i, "gender", e.target.value)}><option value="">Select</option><option>Male</option><option>Female</option><option>Other</option></select></Fld></div>
-            <div className="grid grid-cols-2 gap-2">
-              <Fld label="ID type"><select aria-label={`Traveler ${i + 1} ID type`} className={inp} value={x.idType} onChange={(e) => setPax(i, "idType", e.target.value)}>{["Aadhaar", "Passport", "Driving Licence", "Voter ID", "PAN", "College / Student ID"].map((t) => <option key={t}>{t}</option>)}</select></Fld>
-              <Fld label="ID number"><input aria-label={`Traveler ${i + 1} ID number`} className={inp + " uppercase"} value={x.idNumber} onChange={(e) => setPax(i, "idNumber", e.target.value)} placeholder={x.idType === "Aadhaar" ? "12 digits" : "ID number"} /></Fld></div>
+            {(() => { const intl = isInternationalTraveler(tripIntl, x.nationality); return (<>
+              <Fld label="Nationality"><select aria-label={`Traveler ${i + 1} nationality`} className={inp} value={x.nationality} onChange={(e) => setPax(i, "nationality", e.target.value)}>{NATIONALITIES.map((t) => <option key={t}>{t}</option>)}</select></Fld>
+              {intl ? (
+                <div data-testid="id-international"><Fld label="Passport Number (optional now)"><input aria-label={`Traveler ${i + 1} passport number`} className={inp + " uppercase"} value={x.idNumber} onChange={(e) => setPax(i, "idNumber", e.target.value)} placeholder="Passport number" /></Fld><p className="mt-1 text-[11px] text-slate-500">{INTL_NOTE}</p></div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2" data-testid="id-domestic">
+                  <Fld label="ID type (optional)"><select aria-label={`Traveler ${i + 1} ID type`} className={inp} value={x.idType} onChange={(e) => setPax(i, "idType", e.target.value)}><option value="">Select ID</option>{DOMESTIC_ID_TYPES.map((t) => <option key={t}>{t}</option>)}</select></Fld>
+                  <Fld label={idLabel(false, x.idType)}><input aria-label={`Traveler ${i + 1} ID number`} className={inp + " uppercase"} value={x.idNumber} disabled={!x.idType} onChange={(e) => setPax(i, "idNumber", e.target.value)} placeholder={x.idType ? (x.idType === "Aadhaar" ? "12 digits" : "ID number") : "Pick an ID type first"} /></Fld></div>
+              )}</>); })()}
           </div>); })}
-        <p className="px-1 text-[11px] text-slate-500">Used only by Tripzy to book your tickets and stay. Operators see it on the secure admin desk.</p>
+        <p className="px-1 text-[11px] text-slate-500">ID details are optional while planning. Used only by Tripzy to book your tickets and stay. Operators see it on the secure admin desk.</p>
         <div className={`${card} p-3`}><div className="flex items-center justify-between"><div><div className="font-extrabold text-slate-900">Add GST / PAN for invoice</div><div className="text-xs text-slate-500">Optional · for business bookings</div></div><Toggle on={gst} set={setGst} /></div>
           {gst && <Fld label="GSTIN"><input className={inp} value={gstin} onChange={(e) => setGstin(e.target.value)} placeholder="22AAAAA0000A1Z5" /></Fld>}</div>
         <Err />
@@ -3424,15 +3518,15 @@ Return ONLY valid JSON matching this exact schema:
       <div className="pb-24"><Bar title="Route Map" sub={`${routePoints.length} Stops · ${pickup.split(",")[0]} → ${dest.split(",")[0]}`} onBack={back} />
         <div className="space-y-3 px-4">
           <div className="flex gap-2 overflow-x-auto">
-            <button onClick={() => setMapIdx(-1)} className={`shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-bold ${mapIdx === -1 ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 text-slate-900"}`}>All stops</button>
+            <button onClick={() => setMapIdx(-1)} className={`shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-bold ${mapIdx === -1 ? "border-blue-700 bg-blue-700 text-white" : "border-slate-200 bg-white text-slate-900 shadow-sm"}`}>All stops</button>
             {routePoints.map((pt, i) => (
-              <button key={pt.label + i} onClick={() => setMapIdx(i)} className={`shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-bold ${mapIdx === i ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 text-slate-900"}`}>{i + 1}. {pt.label}</button>
+              <button key={pt.label + i} onClick={() => setMapIdx(i)} className={`shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-bold ${mapIdx === i ? "border-blue-700 bg-blue-700 text-white" : "border-slate-200 bg-white text-slate-900 shadow-sm"}`}>{i + 1}. {pt.label}</button>
             ))}
           </div>
           {(() => {
             const all = mapIdx < 0; const sel = routePoints[Math.min(Math.max(mapIdx, 0), routePoints.length - 1)] || routePoints[0];
             const fit = all ? routePoints.map((x) => geo[x.query]).filter(Boolean) : null;
-            return <MapEmbed title="Route Map" coords={all ? null : geo[sel.query] || null} query={all ? "" : sel.query} fit={fit} region={coords} />;
+            return <div data-testid="map-card" className={`${card} overflow-hidden p-1.5`}><div className="overflow-hidden rounded-xl"><MapEmbed title="Route Map" coords={all ? null : geo[sel.query] || null} query={all ? "" : sel.query} fit={fit} region={coords} /></div></div>;
           })()}
           <p className="text-[11px] text-slate-500">Map data © OpenStreetMap contributors · routing by OSRM · free, no map fees.</p>
           <Fld label="Starting pickup address (live GPS)"><input className={inp} value={pickup} onChange={(e) => { setPickup(e.target.value); setCoords(null); }} /></Fld>
@@ -3440,16 +3534,18 @@ Return ONLY valid JSON matching this exact schema:
             {locating ? <Loader2 size={16} className="animate-spin" /> : <Locate size={16} />}Update Live Starting GPS Pin
           </Primary>
           <Err />
-          <div className={`${card} p-4`}><div className="mb-3 font-extrabold text-slate-900">Complete route ({routePoints.length} points)</div>
+          <div className={`${card} p-4`} data-testid="route-timeline"><div className="mb-3 text-[10px] font-extrabold uppercase tracking-[.16em] text-slate-500">Complete route · {routePoints.length} points</div>
             {routePoints.map((pt, i) => (
-              <div key={pt.label + i}>
-                <div className="flex items-center gap-3"><IconBadge text={pt.ic} size={40} /><div className="min-w-0 flex-1"><div className="text-xs font-bold text-slate-500">{i + 1}. {pt.label}</div><div className="truncate text-sm font-semibold text-slate-900">{pt.addr}</div></div></div>
-                {routePoints[i + 1] && (
-                  <div className="ml-5 flex items-center gap-2 border-l-2 border-dashed border-blue-300 py-3 pl-6">
-                    <span className="text-[11px] font-bold text-blue-800">Leg {i + 1} → {routePoints[i + 1].label}{legInfo[i] ? <span className="block font-medium text-slate-600">≈ {fmtLeg(legInfo[i])}</span> : null}</span>
-                    <button type="button" onClick={() => { setMapIdx(i + 1); window.scrollTo?.({ top: 0, behavior: "smooth" }); }} className="ml-auto shrink-0 rounded-full border border-blue-700 px-2.5 py-1 text-[11px] font-bold text-blue-800">Show on map</button>
-                  </div>
-                )}
+              <div key={pt.label + i} className="flex gap-3">
+                <div className="flex flex-col items-center"><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-[11px] font-extrabold text-white ring-4 ring-blue-50">{i + 1}</span>{routePoints[i + 1] && <span className="my-1 w-px flex-1 border-l-2 border-dashed border-blue-200" />}</div>
+                <div className="min-w-0 flex-1 pb-4">
+                  <button type="button" onClick={() => { setMapIdx(i); window.scrollTo?.({ top: 0, behavior: "smooth" }); }} className="flex w-full items-center gap-3 rounded-xl text-left"><StopThumb name={pt.label} kind={/stay|hotel|check/i.test(`${pt.label} ${pt.ic}`) ? "stay" : /pick|home|station|airport|bus|train|transfer|cab|drop/i.test(`${pt.label} ${pt.ic}`) ? "transit" : "sight"} ic={pt.ic} size={56} />
+                    <span className="min-w-0 flex-1"><span className="block text-[10px] font-extrabold uppercase tracking-[.14em] text-blue-700">{i === 0 ? "Start" : i === routePoints.length - 1 ? "End" : "Stop"}</span><span className="block truncate text-sm font-extrabold text-slate-900">{pt.label}</span><span className="block truncate text-xs text-slate-600">{pt.addr}</span></span></button>
+                  {routePoints[i + 1] && (
+                    <div className="mt-2 flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2">
+                      <span className="text-[11px] font-bold text-slate-700">→ {routePoints[i + 1].label}{legInfo[i] ? <span className="font-medium text-slate-600"> · ≈ {fmtLeg(legInfo[i])}</span> : null}</span>
+                      <button type="button" onClick={() => { setMapIdx(i + 1); window.scrollTo?.({ top: 0, behavior: "smooth" }); }} className="ml-auto shrink-0 rounded-full border border-blue-700 bg-white px-2.5 py-1 text-[11px] font-bold text-blue-800">Show on map</button></div>)}
+                </div>
               </div>))}</div>
           <Btn cls="bg-emerald-700 text-white" onClick={() => checkIn(false)}>📍 Check In / Share Live Location</Btn>
           {lastSeen && <div className="text-center text-xs font-semibold text-slate-600">Last checked in at {fmtTime(lastSeen)}</div>}
@@ -3544,7 +3640,7 @@ Return ONLY valid JSON matching this exact schema:
   const showNav = ["explore", "plan", "trips", "profile"].includes(screen);
   return (
     <ThemeCtx.Provider value={{ dark, toggle: toggleTheme }}>
-    <div className={`tz-root mx-auto min-h-screen max-w-md md:max-w-none bg-white font-sans text-slate-900 ${dark ? "tz-dark dark" : ""}`}>
+    <div className={`tz-root mx-auto min-h-screen max-w-md md:max-w-none bg-slate-50 font-sans text-slate-900 ${dark ? "tz-dark dark" : ""}`}>
       <style>{`html{scroll-behavior:smooth;-webkit-tap-highlight-color:transparent}button{touch-action:manipulation}
 .tz-notch{background:#fff}
 .tz-dark{color-scheme:dark;color:#e2e8f0}
@@ -3628,8 +3724,7 @@ Return ONLY valid JSON matching this exact schema:
           {admin ? (<><button type="button" onClick={() => go("admin")} className="flex items-center gap-1 font-bold text-slate-600"><Lock size={12} />Admin Desk</button><button type="button" onClick={() => doAdminSignOut()} className="flex items-center gap-1 text-slate-500"><LogOut size={12} />Sign out</button></>)
             : (<button type="button" onClick={() => setAdminModal(true)} aria-label="Admin" className="flex items-center gap-1"><Lock size={12} />Admin</button>)}
         </footer>)}
-      {immersive?.loading && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 text-sm font-bold text-white">Opening preview…</div>}
-      {immersive && !immersive.loading && Lazy(<Immersive360 title={immersive.title} photos={immersive.photos || []} labels={immersive.labels} panorama={immersive.panorama} onClose={() => setImmersive(null)} />)}
+      {immersive && Lazy(<DestinationImmersive title={immersive.title} photos={immersive.photos || []} panorama={immersive.panorama} onClose={() => setImmersive(null)} />)}
       {xrStay && <div className="fixed inset-0 z-[85] overflow-y-auto bg-white p-4"><div className="mx-auto max-w-2xl space-y-3"><div className="flex items-center justify-between"><div className="font-extrabold text-slate-900">{xrStay.hotel_name} · 360° / VR</div><button type="button" aria-label="Close 360 tour" onClick={() => setXrStay(null)} className="rounded-full border border-slate-300 px-3 py-1.5 text-sm font-bold text-slate-800">Close</button></div>{Lazy(<RoomTour360 stay={xrStay} />)}{Lazy(<VRCanvas panoramaUrl={xrStay.panorama_url} />)}</div></div>}
       {adminModal && <AdminSignIn onClose={() => setAdminModal(false)} onSuccess={(a) => { setAdmin(a); setAdminModal(false); go("admin"); }} />}
       {scanner && <MasterScanner onClose={() => setScanner(null)} onDetect={onQrDetected} onSimulate={() => runVerify(scanner.code)} msg={scanMsg} busy={scanBusy} value={scanner.code} onPick={(c) => { setScanMsg(""); setScanner({ code: c }); }}

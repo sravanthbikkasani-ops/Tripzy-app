@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
-    "test": "vitest run --environment jsdom"
+    "test": "vitest run --environment jsdom",
+    "film:mp4": "node scripts/stitch-ffmpeg.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -20,6 +21,7 @@
     "@remotion/player": "4.0.549",
     "lucide-react": "^0.460.0",
     "maplibre-gl": "^6.22.0",
+    "msedge-tts": "^2.1.1",
     "pannellum": "^2.5.6",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useState } from "react";
 import { Box, Clapperboard, Map as MapIcon, Smartphone } from "lucide-react";
 import type { DirectorInput } from "../utils/videoDirector";
 import { fetchMedia, toPanoItems, withMedia, type MediaBundle } from "../utils/mediaClient";
-import { SAMPLE_GLB_URL, SAMPLE_USDZ_URL } from "../data/sampleTripData";
+import { modelFor } from "../data/sampleTripData";
 const Badge360 = ({ size = 16 }: { size?: number }) => (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2" /><ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-25 12 12)" /></svg>);
 
 const AITripTrailer = lazy(() => import("./AITripTrailer"));
@@ -30,10 +30,10 @@ export default function TripImmersivePreview({ trip, resolve, onStudio, initialT
       {open && (<div className="px-3 pb-3">
         <div role="tablist" aria-label="Preview modes" className="mb-2 flex flex-wrap gap-1.5">{TABS.map(([k, label, I]) => (<button key={k} role="tab" type="button" aria-selected={tab === k} data-testid={`tab-${k}`} onClick={() => setTab(k)} className={`flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-extrabold ${tab === k ? "bg-blue-700 text-white" : "border border-slate-200 bg-white text-slate-800"}`}><I size={14} />{label}</button>))}</div>
         <Suspense fallback={<div className="flex aspect-video items-center justify-center rounded-2xl bg-slate-100 text-sm font-bold text-slate-600">Loading…</div>}>
-          {tab === "film" && <AITripTrailer trip={enriched} />}
-          {tab === "vr" && (media ? <Pannellum360Viewer panoramas={toPanoItems(media)} title={`${dn} in 360°`} /> : <div className="flex aspect-video items-center justify-center rounded-2xl bg-slate-100 text-sm font-bold text-slate-600">Finding 360° views of {dn}…</div>)}
+          {tab === "film" && <AITripTrailer trip={enriched} resolve={resolve} />}
+          {tab === "vr" && (media ? <Pannellum360Viewer panoramas={toPanoItems(media, trip.hotel?.panorama)} photos={enriched.assets.photos} title={`${dn} in 360°`} /> : <div className="flex aspect-video items-center justify-center rounded-2xl bg-slate-100 text-sm font-bold text-slate-600">Finding 360° views of {dn}…</div>)}
           {tab === "route" && <MapLibre3DFlyover points={trip.points} resolve={resolve} />}
-          {tab === "ar" && <ARTripViewer glb={trip.assets.glb || SAMPLE_GLB_URL} usdz={trip.assets.usdz || SAMPLE_USDZ_URL} title={`${dn} 3D`} />}
+          {tab === "ar" && <ARTripViewer glb={trip.assets.glb || modelFor(dn)} usdz={trip.assets.usdz} title={`${dn} 3D`} />}
         </Suspense>
         {media && tab !== "route" && <div className="mt-1.5 text-[10px] text-slate-500" data-testid="media-note">{media.note}</div>}
         {onStudio && <div className="mt-2"><button type="button" onClick={onStudio} data-testid="open-studio" className="rounded-full border border-blue-700 bg-white px-3.5 py-2 text-xs font-extrabold text-blue-800">Open Tripzy Studio · HD export, narration & AR</button></div>}

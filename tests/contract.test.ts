@@ -14,9 +14,11 @@ import * as tsearch from "../api/trains/search";
 import * as tpnr from "../api/trains/pnr";
 import { api, ApiError, isPending } from "../src/services/api";
 import { liveTransport } from "../src/utils/liveSearch";
+import { geminiCache } from "../api/_lib/gemini";
 
 const KEYS = ["GEMINI_API_KEY", "GEOAPIFY_API_KEY", "HOTELBEDS_API_KEY", "HOTELBEDS_SECRET", "SERPAPI_KEY", "RAPIDAPI_IRCTC_KEY", "RAPIDAPI_IRCTC_HOST"];
 const saved: Record<string, string | undefined> = {};
+beforeEach(() => { geminiCache.clear(); });
 beforeEach(() => KEYS.forEach((k) => { saved[k] = process.env[k]; delete process.env[k]; }));
 afterEach(() => { KEYS.forEach((k) => (saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k]))); vi.unstubAllGlobals(); });
 

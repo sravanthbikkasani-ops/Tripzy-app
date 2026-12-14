@@ -192,8 +192,10 @@ export type PlanResponse = { plan: TripPlan };
 
 export type SpeechLang = "en-IN" | "hi-IN" | "kn-IN" | "ta-IN" | "te-IN";
 export interface SttResponse { transcript: string; language: SpeechLang; model: "saaras:v4" | string }
-export interface TtsRequest { text: string; language: SpeechLang; speaker?: string }
-export interface TtsResponse { audio_url?: string; audio_base64?: string; mime: string; duration_sec?: number }
+/** "planner": calm, practical reading of plan details (default). "trailer": energetic travel-film narrator. */
+export type VoiceStyle = "planner" | "trailer";
+export interface TtsRequest { text: string; language: SpeechLang; speaker?: string; style?: VoiceStyle }
+export interface TtsResponse { audio_url?: string; audio_base64?: string; mime: string; duration_sec?: number; /** which engine voiced it: "edge" (free) or "sarvam" */ provider?: string }
 
 export interface HotelSearchRequest { destination: string; checkin: string; checkout: string; adults: number; rooms: number; budget_per_night?: Inr }
 export interface HotelRoomRate {

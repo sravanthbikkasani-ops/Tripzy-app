@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Glasses, Smartphone, Orbit, X, Compass } from "lucide-react";
+import { Glasses, Smartphone, Orbit, X, Compass, Film } from "lucide-react";
+import TripReel, { type Shot } from "./TripReel";
 
 /**
  * "Try It Before Use" viewer. No third-party 3D library: one WebGL shader draws an equirectangular texture.
@@ -46,7 +47,7 @@ export default function Immersive360({ title, photos, labels = [], panorama, onC
   const cv = useRef<HTMLCanvasElement>(null); const video = useRef<HTMLVideoElement>(null); const wrap = useRef<HTMLDivElement>(null);
   const st = useRef({ yaw: 0, pitch: 0, fov: 85 * D2R, mode: "look" as Mode, motion: false, base: null as null | { a: number; b: number; g: number }, off: { yaw: 0, pitch: 0 }, target: null as number | null });
   const spots = useRef<(HTMLButtonElement | null)[]>([]); const yawsRef = useRef<number[]>([]);
-  const [mode, setMode] = useState<Mode>("look"); const [err, setErr] = useState(""); const [ready, setReady] = useState(false); const [real, setReal] = useState(false); const [yaws, setYaws] = useState<number[]>([]);
+  const [tour, setTour] = useState(false); const [mode, setMode] = useState<Mode>("look"); const [err, setErr] = useState(""); const [ready, setReady] = useState(false); const [real, setReal] = useState(false); const [yaws, setYaws] = useState<number[]>([]);
   const [motion, setMotion] = useState(false); const [motionMsg, setMotionMsg] = useState(""); const [camErr, setCamErr] = useState(""); const [xr, setXr] = useState(false);
   st.current.mode = mode;
 
@@ -144,9 +145,10 @@ export default function Immersive360({ title, photos, labels = [], panorama, onC
     <div className="fixed inset-0 z-[80] flex flex-col bg-black" role="dialog" aria-label={`Try it before use: ${title}`} data-testid="immersive-viewer">
       <div className="flex items-center justify-between gap-2 px-3 py-2 text-white"><div className="min-w-0"><div className="truncate text-sm font-extrabold">Try It Before Use · {title}</div><div className="text-[11px] text-white/70">{real ? "360° panorama" : "Preview built from photos — not a 360° capture"}{xr ? " · headset supported" : ""}</div></div>
         <button type="button" onClick={onClose} aria-label="Close preview" className="rounded-full bg-white/15 p-2"><X size={18} /></button></div>
-      <div className="flex flex-wrap items-center gap-2 px-3 pb-2">{nav("look", Orbit, "360° Look")}{nav("ar", Smartphone, "AR View")}{nav("vr", Glasses, "VR View")}
+      <div className="flex flex-wrap items-center gap-2 px-3 pb-2">{nav("look", Orbit, "360° Look")}{nav("ar", Smartphone, "AR View")}{nav("vr", Glasses, "VR View")}<button type="button" onClick={() => setTour((v) => !v)} aria-pressed={tour} data-testid="video-tour" className={`flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-extrabold ${tour ? "bg-white text-slate-900" : "bg-white/15 text-white"}`}><Film size={14} />Video Tour</button>
         <button type="button" onClick={motion ? disableMotion : enableMotion} aria-pressed={motion} className={`ml-auto flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold ${motion ? "bg-emerald-500 text-white" : "bg-white/15 text-white"}`}><Compass size={14} />{motion ? "Motion on" : "Use device motion"}</button></div>
       <div ref={wrap} className="relative min-h-0 flex-1 touch-none select-none overflow-hidden" style={{ cursor: "grab" }}>
+        {tour && <div className="absolute inset-0 z-20 flex items-center justify-center overflow-y-auto bg-black/90 p-3"><div className="w-full max-w-3xl"><TripReel title={title} autoPlay shots={photos.map((src, i): Shot => ({ src, kicker: kind === "room" ? "ROOM TOUR" : "DESTINATION", title: labels[i] || title, caption: i === 0 ? `Welcome to ${title}` : title }))} /></div></div>}
         <video ref={video} playsInline muted className={`absolute inset-0 h-full w-full object-cover ${mode === "ar" ? "" : "hidden"}`} />
         <canvas ref={cv} className="absolute inset-0 h-full w-full" aria-label="Interactive 3D preview. Drag to look around." />
         {mode === "vr" && <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-white/30" />}

@@ -7,8 +7,13 @@ import type { DirectorInput } from "../utils/videoDirector";
  * The .glb is Google's public <model-viewer> sample asset (a stand-in 3D model): swap `ar_model_url` per landmark when you have one.
  * `videoClipUrl` is an optional per-stop slot: when set (and CORS-enabled) the film plays that clip instead of the Ken Burns photo.
  */
-export const SAMPLE_GLB_URL = "https://modelviewer.dev/shared-assets/models/Astronaut.glb";
-export const SAMPLE_USDZ_URL = "https://modelviewer.dev/shared-assets/models/Astronaut.usdz";
+/** Local models shipped in public/models (checked by a test so they can never 404). iOS Quick Look: model-viewer builds a USDZ from the .glb when no ios-src is given. */
+export const LOCAL_MODELS = ["/models/landmark-dome.glb", "/models/landmark-temple.glb", "/models/landmark-gateway.glb"] as const;
+export const SAMPLE_GLB_URL = LOCAL_MODELS[0];
+export const MODEL_LANDMARK = SAMPLE_GLB_URL;
+export const modelFor = (place: string) => (/temple|fort|palace|ghat|shrine|hill|nandi/i.test(place) ? LOCAL_MODELS[1] : /gate|arch|city|market|bengaluru|bangalore|delhi|mumbai/i.test(place) ? LOCAL_MODELS[2] : LOCAL_MODELS[0]);
+export const SAMPLE_USDZ_URL: string | undefined = undefined; /* no .usdz is shipped; Quick Look uses the one model-viewer generates from the .glb */
+export const MODEL_USDZ = SAMPLE_USDZ_URL;
 export const SAMPLE_PANORAMAS = [
   { url: "https://pannellum.org/images/alma.jpg", label: "Open landscape (sample)", hotspots: [{ label: "Look east", yaw: 90, pitch: 0 }, { label: "Look west", yaw: -90, pitch: 0 }] },
   { url: "https://pannellum.org/images/cerro-toco-0.jpg", label: "Mountain view (sample)", hotspots: [{ label: "Valley", yaw: 40, pitch: -5 }, { label: "Peak", yaw: -30, pitch: 10 }] },
