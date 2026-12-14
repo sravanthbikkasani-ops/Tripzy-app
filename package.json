@@ -1,29 +1,46 @@
 {
-  "name": "vite-react-typescript-starter",
+  "name": "tripzy",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
-    "lint": "oxlint",
-    "preview": "vite preview"
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview",
+    "test": "vitest run --environment jsdom",
+    "film:mp4": "node scripts/stitch-ffmpeg.mjs"
   },
   "dependencies": {
-    "lucide-react": "^1.85.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2",
+    "@google/model-viewer": "^4.4.0",
+    "@react-three/fiber": "^8.18.0",
+    "@react-three/xr": "^6.6.0",
+    "@remotion/player": "4.0.549",
+    "lucide-react": "^0.460.0",
+    "maplibre-gl": "^6.22.0",
+    "msedge-tts": "^2.1.1",
+    "pannellum": "^2.5.6",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "4.0.549",
+    "three": "^0.183.0",
+    "zustand": "^4.5.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "@types/react": "^19.3.3",
-    "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.0",
-    "autoprefixer": "^10.7.1",
-    "oxlint": "^1.95.0",
-    "postcss": "^8.5.34",
-    "tailwindcss": "^3.4.19",
-    "typescript": "~7.0.2",
-    "vite": "^8.4.0"
+    "@types/node": "^26.6.12",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/three": "^0.183.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "jsdom": "^31.3.0",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.9"
   }
 }
