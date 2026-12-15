@@ -62,3 +62,20 @@ export async function cached<V>(namespace: string, params: unknown, make: () => 
   flying.set(k, p); return p;
 }
 function remember(k: string, v: unknown, ttl: number) { mem.set(k, { exp: Date.now() + ttl, v }); while (mem.size > MAX_MEM) mem.delete(mem.keys().next().value as string); }
+
+export const PERMANENT_TTL_MS = 365 * 24 * 3600_000; /** "forever" for facts that don't change (a place's coordinates, the nearest street-level picture, a drawn route map) */
+export const QUARTER_HOUR_MS = 15 * 60_000;
+
+/* ---- circuit breaker: when a quota-capped API says "403 / 429", stop calling it until the quota resets. Stored in api_cache so every serverless instance agrees. ---- */
+export const nextUtcMidnight = (now = Date.now()): number => Math.floor(now / 86_400_000) * 86_400_000 + 86_400_000; // 00:00 UTC = 05:30 IST
+const breakers = new Map<string, number>();
+export const resetBreakers = () => breakers.clear();
+/** Epoch ms until which the API must not be called; 0 when it may be called. */
+export async function breakerUntil(name: string): Promise<number> {
+  const m = breakers.get(name); if (m && m > Date.now()) return m;
+  const v = await dbGet(`breaker:${name}`) as { until?: number } | undefined; const u = Number(v?.until) || 0;
+  if (u > Date.now()) { breakers.set(name, u); return u; } breakers.delete(name); return 0;
+}
+export async function tripBreaker(name: string, until = nextUtcMidnight()): Promise<number> {
+  breakers.set(name, until); await dbPut(`breaker:${name}`, "breaker", { until, at: Date.now() }, Math.max(60_000, until - Date.now())); return until;
+}

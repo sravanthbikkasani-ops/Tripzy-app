@@ -108,7 +108,7 @@ export interface TransitLeg extends StepBase {
   /** Alternatives the user can swap in (same source as live search when connected) */
   alt_key?: string;
 }
-export interface HotelPhoto { url: string; room_code: string; caption?: string }
+export interface HotelPhoto { url: string; room_code: string; caption?: string; /** same picture at smaller sizes: the app tries these in order if `url` fails to load */ fallbacks?: string[]; group?: "room" | "exterior" | "dining"; order?: number }
 export interface StayLeg extends StepBase {
   type: "hotel_checkin";
   hotel_name: string;

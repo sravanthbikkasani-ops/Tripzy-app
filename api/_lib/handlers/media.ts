@@ -1,5 +1,6 @@
 import { cached, resetQuotaCache } from "../quota.js";
 import { HttpError, handle, json, upstream } from "../http.js";
+import { findHotelPhotos } from "../hotelPhotos.js";
 
 /**
  * GET /api/media/360-and-photos?city=Bengaluru[&limit=6]
@@ -34,7 +35,7 @@ const CATALOG = {
 };
 
 const strip = (s: unknown) => String(s ?? "").replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim().slice(0, 140);
-async function commons(query: string, width: number, keep: (w: number, h: number, name: string) => boolean, source = "Wikimedia Commons"): Promise<MediaItem[]> {
+export async function commons(query: string, width: number, keep: (w: number, h: number, name: string) => boolean, source = "Wikimedia Commons"): Promise<MediaItem[]> {
   const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=30&gsrsearch=${encodeURIComponent(query)}&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=${width}&iiextmetadatafilter=LicenseShortName|Artist&origin=*`;
   const d = await upstream(source, url, { headers: { "User-Agent": UA, "Api-User-Agent": UA, Accept: "application/json" } }, 7_000);
   const pages = Object.values<any>(d?.query?.pages ?? {}).sort((a, b) => (a.index ?? 0) - (b.index ?? 0)); // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -73,7 +74,9 @@ async function findMediaUncached(city: string, limit: number): Promise<MediaResp
   };
 }
 export const GET = handle(async (req) => {
-  const u = new URL(req.url); const city = (u.searchParams.get("city") ?? "").replace(/[^\p{L}\p{N} ,.'-]/gu, "").trim().slice(0, 80);
+  const u = new URL(req.url); const hotelQ = (u.searchParams.get("hotel") ?? "").replace(/[^\p{L}\p{N} ,.'&-]/gu, "").trim().slice(0, 90);
+  if (hotelQ.length >= 3) { const c = (u.searchParams.get("city") ?? "").replace(/[^\p{L}\p{N} ,.'-]/gu, "").trim().slice(0, 80).split(",")[0].trim(); return json(await findHotelPhotos(hotelQ.split(",")[0].trim(), c)); }
+  const city = (u.searchParams.get("city") ?? "").replace(/[^\p{L}\p{N} ,.'-]/gu, "").trim().slice(0, 80);
   if (city.length < 2) throw new HttpError(400, "city is required.");
   const limit = Math.min(10, Math.max(1, Number(u.searchParams.get("limit")) || 6));
   return json(await findMedia(city.split(",")[0].trim(), limit));

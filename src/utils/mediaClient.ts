@@ -20,12 +20,26 @@ export function fetchMedia(city: string, signal?: AbortSignal): Promise<MediaBun
     } catch { return SAMPLE_BUNDLE(); } finally { clearTimeout(timer); inflight.delete(key); }
   })(); inflight.set(key, run); return run;
 }
+/* ---- real photos of ONE hotel. Order: photos already in the plan (Hotelbeds, 0 calls) -> /api/media/360-and-photos?hotel= (<= 2 free calls, cached 24 h on the server) -> nothing. Never a look-alike. ---- */
+const hotelMem = new Map<string, Promise<MediaItemLite[]>>();
+export function fetchHotelPhotos(hotel: string, city: string, signal?: AbortSignal): Promise<MediaItemLite[]> {
+  const name = (hotel || "").trim(); if (name.length < 3) return Promise.resolve([]);
+  const key = `${name}|${city}`.toLowerCase(); const hit = hotelMem.get(key); if (hit) return hit;
+  const p = (async () => {
+    const ac = new AbortController(); const timer = setTimeout(() => ac.abort(), 9000); signal?.addEventListener("abort", () => ac.abort(), { once: true });
+    try { const r = await fetch(`/api/media/360-and-photos?hotel=${encodeURIComponent(name)}&city=${encodeURIComponent(city)}`, { signal: ac.signal }); if (!r.ok || !(r.headers.get("content-type") || "").includes("json")) return []; const d = await r.json(); return Array.isArray(d?.photos) ? (d.photos as MediaItemLite[]).filter((x) => /^https:\/\//.test(x?.url || "")) : []; }
+    catch { return []; } finally { clearTimeout(timer); }
+  })(); hotelMem.set(key, p); void p.then((v) => { if (!v.length) hotelMem.delete(key); }); return p;
+}
+/** Puts real hotel photos on the film input: the plan's own photos win; otherwise the looked-up ones. Samples stay only as the last resort, labelled elsewhere as samples. */
+export const withHotelPhotos = (t: DirectorInput, photos: MediaItemLite[]): DirectorInput => (!t.hotel || (t.hotel.photos && t.hotel.photos.length) || !photos.length ? t : { ...t, hotel: { ...t.hotel, photos: photos.map((x) => x.url) }, assets: { ...t.assets, hotelPhotos: photos.map((x) => x.url) } });
+
 /** Genuine panoramas in priority order: the stay's own tour (property), then Wikimedia Commons equirectangulars of the area (outdoor), then generic sample scenery (flagged as not this place). */
 export const toPanoItems = (m: MediaBundle, property?: string): PanoItem[] => [
   ...(property ? [{ url: property, label: "Inside the property", kind: "property" as const, credit: "Partner 360° tour" }] : []),
-  ...m.panoramas.slice(0, 6).map((p, i): PanoItem => ({ url: p.url, label: (p.source === "wikimedia" ? p.title || `Outdoors ${i + 1}` : `Sample ${i + 1}`).slice(0, 28), kind: p.source === "wikimedia" ? "outdoor" : "sample", credit: p.source === "wikimedia" ? `${p.credit || "Wikimedia Commons"}${p.license ? ` (${p.license})` : ""}` : "pannellum.org demo", hotspots: p.source === "wikimedia" ? undefined : SAMPLE_PANORAMAS[i % SAMPLE_PANORAMAS.length].hotspots })),
+  ...m.panoramas.filter((p) => p.source !== "catalog").slice(0, 6).map((p, i): PanoItem => ({ url: p.url, label: (p.source === "wikimedia" ? p.title || `Outdoors ${i + 1}` : `Sample ${i + 1}`).slice(0, 28), kind: p.source === "wikimedia" ? "outdoor" : "sample", credit: p.source === "wikimedia" ? `${p.credit || "Wikimedia Commons"}${p.license ? ` (${p.license})` : ""}` : "pannellum.org demo", hotspots: p.source === "wikimedia" ? undefined : SAMPLE_PANORAMAS[i % SAMPLE_PANORAMAS.length].hotspots })),
 ];
-export const withMedia = (t: DirectorInput, m: MediaBundle): DirectorInput => ({ ...t, assets: { ...t.assets, panoramas: m.panoramas.map((p) => p.url), photos: [...new Set([...(t.assets.photos || []), ...m.photos.map((p) => p.url), ...SAFE_PHOTOS])].slice(0, 24), hotelPhotos: t.assets.hotelPhotos?.length ? t.assets.hotelPhotos : m.hotel_photos.map((p) => p.url) } });
+export const withMedia = (t: DirectorInput, m: MediaBundle): DirectorInput => ({ ...t, assets: { ...t.assets, panoramas: m.panoramas.filter((p) => p.source !== "catalog").map((p) => p.url), photos: [...new Set([...(t.assets.photos || []), ...m.photos.map((p) => p.url), ...SAFE_PHOTOS])].slice(0, 24), hotelPhotos: t.assets.hotelPhotos?.length ? t.assets.hotelPhotos : m.hotel_photos.map((p) => p.url) } });
 
 /* ---- Wikimedia Commons straight from the browser (free, no key): origin=* makes the API CORS-safe; Api-User-Agent identifies the app ---- */
 const BAD_FILE = /(\bmap\b|_map|locator|location|seal|logo|flag|emblem|coat_of|symbol|icon|diagram|chart|plan_of|\.svg|\.gif|\.pdf|\.tif|signature|portrait|poster|stamp|coin|newspaper|screenshot)/i;

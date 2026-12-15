@@ -28,7 +28,7 @@ describe("images never leave a blank box", () => {
     const bad: string[] = []; for (const f of src) for (const m of read(f).matchAll(/<img\b[\s\S]*?\/>/g)) { const t = m[0]; if (/onError=/.test(t) || /LOGO_SRC/.test(t)) continue; bad.push(`${f}: ${t.slice(0, 90)}`); }
     expect(bad).toEqual([]);
   });
-  it("SafeImg shows a placeholder for a missing or failing URL", () => { const s = read("src/components/SafeImg.tsx"); expect(s).toContain("onError"); expect(s).toContain("!src || bad"); });
+  it("SafeImg shows a placeholder for a missing or failing URL", () => { const s = read("src/components/SafeImg.tsx"); expect(s).toContain("onError"); expect(s).toContain("!cur || bad"); });
   it("uploaded tickets (PDF preview) offer 'Open in new tab' and treat HTTP errors as failures", () => { const a = read("src/App.tsx"); expect(a).toContain("pdf-open-tab"); expect(a).toContain('if (!r.ok) throw new Error("HTTP "'); });
   it("CSS background images are not used for content photos", () => { for (const f of src) expect(read(f), f).not.toMatch(/backgroundImage:\s*`?url\(/); });
 });
@@ -46,5 +46,10 @@ describe("no dead ends", () => {
     const src = readFileSync("src/App.tsx", "utf8"); const names: string[] = [];
     for (const m of src.matchAll(/^import\s+(?:type\s+)?([^;]+?)\s+from\s+["'][^"']+["'];?$/gm)) { const clause = m[1]; const def = /^([A-Za-z_$][\w$]*)\s*(?:,|$)/.exec(clause)?.[1]; if (def) names.push(def); const named = /\{([^}]*)\}/.exec(clause)?.[1]; if (named) for (const part of named.split(",")) { const t = part.trim().replace(/^type\s+/, ""); if (t) names.push(t.split(/\s+as\s+/).pop()!.trim()); } const ns = /\*\s+as\s+([\w$]+)/.exec(clause)?.[1]; if (ns) names.push(ns); }
     const dup = names.filter((n, i) => names.indexOf(n) !== i); expect(dup).toEqual([]);
+  });
+  it("new quota-capped providers: exact env names, server-side only, no new Vercel function", () => {
+    const apiSrc = ["api/_lib/tomtom.ts", "api/_lib/mapillary.ts", "api/_lib/staticmap.ts"].map((f) => readFileSync(f, "utf8")).join("\n"); expect(apiSrc).toContain('"TOMTOM_API_KEY"'); expect(apiSrc).toContain('"MAPILLARY_ACCESS_TOKEN"'); expect(apiSrc).toContain('"GEOAPIFY_API_KEY"');
+    for (const f of readdirSync("src", { recursive: true }) as string[]) if (/\.(tsx?|jsx?)$/.test(f)) { const t = readFileSync(`src/${f}`, "utf8"); expect(t, f).not.toMatch(/TOMTOM_API_KEY|MAPILLARY_ACCESS_TOKEN|api\.tomtom\.com|graph\.mapillary\.com|maps\.geoapify\.com/); }
+    expect(readFileSync("api/health.ts", "utf8")).toContain("traffic_tomtom");
   });
 });

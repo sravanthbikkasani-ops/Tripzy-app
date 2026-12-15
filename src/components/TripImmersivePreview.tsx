@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useState } from "react";
 import { Box, Clapperboard, Map as MapIcon, Smartphone } from "lucide-react";
 import type { DirectorInput } from "../utils/videoDirector";
-import { fetchMedia, toPanoItems, withMedia, type MediaBundle } from "../utils/mediaClient";
+import { fetchHotelPhotos, fetchMedia, toPanoItems, withHotelPhotos, withMedia, type MediaBundle, type MediaItemLite } from "../utils/mediaClient";
 import { modelFor } from "../data/sampleTripData";
 const Badge360 = ({ size = 16 }: { size?: number }) => (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2" /><ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-25 12 12)" /></svg>);
 
@@ -19,7 +19,9 @@ const TABS: [PreviewTab, string, typeof Box][] = [["film", "AI Film", Clapperboa
 export default function TripImmersivePreview({ trip, resolve, onStudio, initialTab = "film", media: mediaIn }: { trip: DirectorInput; resolve?: (q: string) => Promise<{ lat: number; lng: number } | null>; onStudio?: () => void; initialTab?: PreviewTab; media?: MediaBundle }) {
   const [tab, setTab] = useState<PreviewTab>(initialTab); const [open, setOpen] = useState(false); const [media, setMedia] = useState<MediaBundle | null>(mediaIn ?? null); const dn = trip.destination.split(",")[0];
   useEffect(() => { if (!open || media) return undefined; const ac = new AbortController(); void fetchMedia(dn, ac.signal).then(setMedia); return () => ac.abort(); }, [open, dn, media]);
-  const enriched = media ? withMedia(trip, media) : trip;
+  const [hp, setHp] = useState<MediaItemLite[]>([]); const hName = trip.hotel?.name || ""; const hasOwn = !!trip.hotel?.photos?.length;
+  useEffect(() => { if (!open || hasOwn || !hName) return undefined; const ac = new AbortController(); void fetchHotelPhotos(hName, dn, ac.signal).then(setHp); return () => ac.abort(); }, [open, hasOwn, hName, dn]);
+  const enriched = withHotelPhotos(media ? withMedia(trip, media) : trip, hp);
   return (
     <section data-testid="immersive-preview" aria-label="Try your trip before you book" className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,.05),0_12px_28px_-16px_rgba(15,23,42,.28)]">
       <div className="flex flex-wrap items-center gap-2 px-4 py-3">

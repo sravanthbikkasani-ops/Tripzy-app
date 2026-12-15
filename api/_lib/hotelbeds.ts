@@ -1,4 +1,4 @@
-import { cached } from "./quota.js";
+import { breakerUntil, cached, tripBreaker } from "./quota.js";
 import { createHash } from "node:crypto";
 import { HttpError, clamp, env, providerInfo, requireEnv, upstream } from "./http.js";
 import { geocode } from "./geo.js";
@@ -61,21 +61,31 @@ export function occupancies(adults: number, rooms: number) {
   return occ;
 }
 
+const GIATA = "https://photos.hotelbeds.com/giata";
+/** Hotelbeds image type codes -> the three gallery tabs. HAB = room; RES/BAR/BUF/COC = dining; everything else (GEN, COM, PIS, PLA, TER, ...) = exterior, lobby and facilities. */
+export const photoGroup = (typeCode: unknown): "room" | "exterior" | "dining" => { const c = String(typeCode ?? "").toUpperCase(); return c === "HAB" || c === "ROO" ? "room" : ["RES", "BAR", "BUF", "COC", "DIN"].includes(c) ? "dining" : "exterior"; };
+/** xl first, then bigger, then the standard size: the browser walks `fallbacks` on an image error. */
+export const giataUrls = (path: string) => { const p = String(path).replace(/^\/+/, ""); return { url: `${GIATA}/xl/${p}`, fallbacks: [`${GIATA}/bigger/${p}`, `${GIATA}/${p}`] }; };
+const trialError = () => Object.assign(new HttpError(503, "Hotelbeds trial quota is used up for today. Curated trial rates are shown; the exact rate is confirmed before payment."), { trial: true });
+async function guardHotelbeds<T>(call: () => Promise<T>): Promise<T> {
+  if (await breakerUntil("hotelbeds")) throw trialError();
+  try { return await call(); } catch (e) { const st = (e as { upstreamStatus?: number }).upstreamStatus; if (st === 403 || st === 429) { await tripBreaker("hotelbeds"); throw trialError(); } throw e; }
+}
 async function photosFor(codes: number[]): Promise<Map<number, HotelPhoto[]>> {
   const out = new Map<number, HotelPhoto[]>(); if (!codes.length) return out;
   try {
     const d = await upstream("Hotelbeds Content", `${host()}/hotel-content-api/1.0/hotels?codes=${codes.join(",")}&fields=images&language=ENG&from=1&to=${codes.length}`, { headers: hotelbedsHeaders() }, 12_000);
     for (const h of d?.hotels ?? []) {
-      const imgs = [...(h.images ?? [])].sort((a: any, b: any) => (a.visualOrder ?? 99) - (b.visualOrder ?? 99)).slice(0, 10); // eslint-disable-line @typescript-eslint/no-explicit-any
-      out.set(h.code, imgs.map((i: any) => ({ url: `https://photos.hotelbeds.com/giata/bigger/${i.path}`, room_code: String(i.roomCode ?? i.type?.code ?? "GEN"), caption: i.type?.description?.content }))); // eslint-disable-line @typescript-eslint/no-explicit-any
+      const imgs = [...(h.images ?? [])].filter((i: any) => i?.path).sort((a: any, b: any) => (a.visualOrder ?? 99) - (b.visualOrder ?? 99)).slice(0, 14); // eslint-disable-line @typescript-eslint/no-explicit-any
+      out.set(h.code, imgs.map((i: any) => ({ ...giataUrls(i.path), room_code: String(i.roomCode ?? i.type?.code ?? "GEN"), caption: i.type?.description?.content, group: photoGroup(i.type?.code), order: Number(i.visualOrder ?? 99) }))); // eslint-disable-line @typescript-eslint/no-explicit-any
     }
-  } catch { /* photos are optional: offers still return */ }
+  } catch (e) { const st = (e as { upstreamStatus?: number }).upstreamStatus; if (st === 403 || st === 429) await tripBreaker("hotelbeds"); /* photos are optional: offers still return */ }
   return out;
 }
 
 export const searchHotels = (req: HotelSearchRequest, opts: { maxOffers?: number } = {}): Promise<HotelSearchResponse> => { hotelbedsHeaders(); requireEnv("Geoapify routing", "GEOAPIFY_API_KEY"); /* throws PendingError first when keys are missing, before anything is cached */ return cached("hotels", { req, max: opts.maxOffers }, () => searchHotelsLive(req, opts), { shouldCache: (r) => r.offers.length > 0 }); };
 async function searchHotelsLive(req: HotelSearchRequest, opts: { maxOffers?: number } = {}): Promise<HotelSearchResponse> {
-  const headers = hotelbedsHeaders();
+  const headers = hotelbedsHeaders(); if (await breakerUntil("hotelbeds")) throw trialError(); // rate-limited: not one wasted call until 00:00 UTC
   const where = await geocode(req.destination);
   const nights = nightsBetween(req.checkin, req.checkout);
   const body = {
@@ -83,7 +93,7 @@ async function searchHotelsLive(req: HotelSearchRequest, opts: { maxOffers?: num
     geolocation: { latitude: where.coords.lat, longitude: where.coords.lng, radius: 15, unit: "km" },
     filter: { paymentType: "AT_WEB", ...(req.budget_per_night ? { maxRate: Math.round(req.budget_per_night * nights * req.rooms) } : {}) },
   };
-  const d = await upstream("Hotelbeds", `${host()}/hotel-api/1.0/hotels`, { method: "POST", headers, body: JSON.stringify(body) }, 25_000);
+  const d = await guardHotelbeds(() => upstream("Hotelbeds", `${host()}/hotel-api/1.0/hotels`, { method: "POST", headers, body: JSON.stringify(body) }, 25_000));
   const hotels: any[] = d?.hotels?.hotels ?? []; // eslint-disable-line @typescript-eslint/no-explicit-any
   const cap = opts.maxOffers ?? 20;
   const picked = hotels.filter((h) => h.rooms?.length).sort((a, b) => Number(a.minRate) - Number(b.minRate)).slice(0, cap);
@@ -119,7 +129,7 @@ async function searchHotelsLive(req: HotelSearchRequest, opts: { maxOffers?: num
  */
 export async function checkRate(rateKey: string, expectedTotal?: number): Promise<CheckRateResponse> {
   const headers = hotelbedsHeaders();
-  const d = await upstream("Hotelbeds CheckRate", `${host()}/hotel-api/1.0/checkrates`, { method: "POST", headers, body: JSON.stringify({ rooms: [{ rateKey }] }) }, 20_000);
+  const d = await guardHotelbeds(() => upstream("Hotelbeds CheckRate", `${host()}/hotel-api/1.0/checkrates`, { method: "POST", headers, body: JSON.stringify({ rooms: [{ rateKey }] }) }, 20_000));
   const h = d?.hotel; const rate = h?.rooms?.[0]?.rates?.[0];
   if (!rate) throw new HttpError(422, "This room is no longer available. Please search again.");
   const fx = await fxToInr(h.currency); const net0 = Number(rate.net); const net = net0 * fx.rate;

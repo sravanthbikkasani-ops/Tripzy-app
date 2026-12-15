@@ -4,6 +4,7 @@ import { api } from "../services/api";
 import { buildVideoTimeline, type CutMode, type DirectorInput, type Timeline } from "../utils/videoDirector";
 import { FILM_H, FILM_W, loadFilmAssets, paintFilm, type FilmAssets } from "../utils/filmRenderer";
 import { FilmAudio, hasWebAudio } from "../utils/audioMixer";
+import { gatherFilmSources } from "../utils/filmSources";
 import { canExport, exportFilm, startFilm, type Playing } from "../utils/filmPlayer";
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
@@ -23,7 +24,7 @@ export default function AITripTrailer({ trip, resolve, generate = (b: Parameters
   const prepare = async (): Promise<Timeline | null> => {
     if (tl && assets.current) return tl; try {
       setBusy("Locating the route…"); let input = trip; if (resolve && trip.points.some((p) => p.lat == null && p.query)) { const pts = []; for (const p of trip.points) { if (p.lat == null && p.query) { const c = await Promise.race([resolve(p.query).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 6000))]); pts.push(c ? { ...p, lat: c.lat, lng: c.lng } : p); } else pts.push(p); } input = { ...trip, points: pts }; }
-      setBusy("Writing the script…"); const timeline = await buildVideoTimeline(input, { mode, generate }); setBusy("Gathering pictures…"); const A = await loadFilmAssets(timeline);
+      setBusy("Fetching the route map and street view…"); const mapSrc = await gatherFilmSources(input); setBusy("Writing the script…"); const timeline = await buildVideoTimeline(input, { mode, generate, assets: mapSrc }); setBusy("Gathering pictures…"); const A = await loadFilmAssets(timeline);
       const a = ensureAudio(); if (a) await a.preloadTheme(); let src: "sarvam" | "browser" | "none" = typeof speechSynthesis !== "undefined" ? "browser" : "none";
       if (a) { const todo = timeline.scenes.filter((x) => x.narration.trim()); let done = 0; for (let k = 0; k < todo.length; k += 4) { const batch = todo.slice(k, k + 4); await Promise.all(batch.map(async (sc) => { voices.current.set(sc.id, await a.loadVoice(sc.narration)); done++; setBusy(`Recording the voice-over… ${done}/${todo.length}`); })); if (k === 0 && ![...voices.current.values()].some(Boolean)) break; } if ([...voices.current.values()].some(Boolean)) src = "sarvam"; }
       assets.current = A; setTl(timeline); setVoiceSrc(src); setBusy("");
