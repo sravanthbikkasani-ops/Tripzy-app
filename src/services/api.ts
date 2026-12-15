@@ -36,6 +36,12 @@ async function parse(res: Response): Promise<unknown> {
 }
 
 /** The server tries up to five Gemini models (about 5.5 s each, 23 s total), so give it 25 s before the browser gives up. */
+export interface StreetImage { id: string; url: string; width?: number; distance_m: number; is_pano: boolean; page: string }
+export interface StreetResponse { lat: number; lng: number; pano: StreetImage | null; street: StreetImage | null; source: "mapillary" | "none"; attribution: string; note: string }
+/** Geoapify route map picture, drawn once on the server and cached for good (the key never reaches the browser). */
+export const staticMapUrl = (from: { lat: number; lng: number }, to: { lat: number; lng: number }) => `/api/routes?action=staticmap&flat=${from.lat.toFixed(4)}&flng=${from.lng.toFixed(4)}&tlat=${to.lat.toFixed(4)}&tlng=${to.lng.toFixed(4)}`;
+/** Same-origin copy of a picture, for canvas drawing when the original host sends no CORS headers (allow-listed hosts only). */
+export const proxiedImage = (url: string) => `/api/routes?action=img&u=${encodeURIComponent(url)}`;
 export const PLAN_TIMEOUT_MS = 25_000;
 async function request<T>(path: string, init: RequestInit & { json?: unknown; signal?: AbortSignal; timeoutMs?: number } = {}, provider = "Tripzy backend"): Promise<T> {
   const ctrl = new AbortController();
@@ -100,6 +106,12 @@ export const api = {
   rebookingVerify: (body: { booking_code: string; order_id: string; razorpay_payment_id: string; razorpay_signature: string }, signal?: AbortSignal) => request<{ verified: boolean; message?: string; payment_id?: string; order_id?: string; amount_inr?: number; test_mode?: boolean }>("/api/payments/verify", { method: "POST", json: { purpose: "rebooking", ...body }, signal }, "Razorpay"),
   /** Free 5-day forecast (Open-Meteo through our server, cached 2 h). */
   disrupt: (body: Record<string, unknown>, signal?: AbortSignal) => request<{ summary: string; options: { title: string; detail: string; extra_inr: number; kind: string; estimate: true }[]; steps: string[]; source: "gemini" | "offline"; model?: string; disclaimer: string }>("/api/plan", { method: "POST", json: { mode: "disrupt", ...body }, signal, timeoutMs: PLAN_TIMEOUT_MS }, "Disruption assistant"),
+  /** Mapillary: nearest real street-level / 360° capture. Only after a click ("360° & Photos", "Generate Trip Video"); the server caches it for good. */
+  street: (lat: number, lng: number, signal?: AbortSignal) => request<StreetResponse>(`/api/routes?action=street&lat=${lat.toFixed(5)}&lng=${lng.toFixed(5)}`, { signal, timeoutMs: 12_000 }, "Mapillary"),
+  /** TomTom traffic ETA for a cab pickup / buffer timeline (falls back to Geoapify, then OSRM on the server). */
+  eta: (from: string | { lat: number; lng: number }, to: string | { lat: number; lng: number }, signal?: AbortSignal) => request<{ route: { distance_km: number; duration_min: number; free_flow_min: number; traffic_delay_min: number; source: string; traffic_live: boolean; attribution: string } }>("/api/routes", { method: "POST", json: { from, to, purpose: "eta" }, signal }, "Traffic ETA"),
+  /** 3 to 12 places (start, stops..., end); TomTom re-orders the middle ones when it can. */
+  order: (stops: (string | { lat: number; lng: number })[], signal?: AbortSignal) => request<{ order: number[]; optimised: boolean; route: { distance_km: number; duration_min: number; source: string } }>("/api/routes", { method: "POST", json: { stops }, signal }, "Stop ordering"),
   weather: (lat: number, lng: number, signal?: AbortSignal) => request<{ days: { date: string; max_c: number; min_c: number; rain_pct: number; summary: string }[]; attribution: string }>(`/api/weather?lat=${lat.toFixed(4)}&lng=${lng.toFixed(4)}`, { signal }, "Weather"),
   paymentsVerify: (body: PaymentVerifyRequest, signal?: AbortSignal) => request<PaymentVerifyResponse>("/api/payments/verify", { method: "POST", json: body, signal }, "Razorpay"),
   /** Tripzy Direct partner onboarding: property details + 2:1 equirectangular room panoramas (multipart) */

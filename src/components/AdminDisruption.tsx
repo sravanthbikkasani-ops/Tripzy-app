@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { api } from "../services/api";
 import { AlertTriangle, Banknote, Loader2, MapPin, Upload } from "lucide-react";
 import { bufferLines, buffersOf, computeBuffers, fmtStamp, fmtTime, fromLocalInput, relativeTo, schedulePatch, scheduleOf, toLocalInput, urgencyOf } from "../utils/buffers";
 import { disruptionOf, refundDecisionPatch, refundSummary, rebookedPatch, statusBadge, buildSyncLines } from "../utils/disruption";
@@ -113,9 +114,15 @@ export function QueueTimes({ row, now }: { row: Row; now: number }) {
 }
 
 /** Operator workspace: the intercity times the buffer math runs on. Saving recomputes everything the traveler and the queue show. */
+const ijOf = (row: Row): Row => { try { const j = row.itinerary_json; return (typeof j === "string" ? JSON.parse(j) : j) || {}; } catch { return {}; } };
 export function SchedulePanel({ row, save, onSaved }: { row: Row; save: (patch: Row) => Promise<Row>; onSaved: (r: Row) => void }) {
   const sc = scheduleOf(row); const [f, setF] = useState({ dep: toLocalInput(sc.departure), arr: toLocalInput(sc.arrival), drive: sc.drive_min === null || sc.drive_min === undefined ? "" : String(sc.drive_min), delay: String(sc.delay_min || 0) });
   const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<{ t: string; bad?: boolean } | null>(null);
+  const ij = ijOf(row); const [addr, setAddr] = useState({ from: String(row.pickup_address || ij.pickup || ij.pickup_address || ""), to: String(row.boarding_station || ij.boarding || ij.boarding_station || "") }); const [eta, setEta] = useState<{ t: string; bad?: boolean } | null>(null); const [etaBusy, setEtaBusy] = useState(false);
+  /* TomTom is called only here, when an admin presses the button: one traffic-aware drive time for the cab pickup. Server cache: 15 min. */
+  const estimate = async () => { if (addr.from.trim().length < 3 || addr.to.trim().length < 3) { setEta({ t: "Enter the pickup address and the station first.", bad: true }); return; } setEtaBusy(true); setEta(null);
+    try { const r = (await api.eta(addr.from.trim(), addr.to.trim())).route; setF((x) => ({ ...x, drive: String(Math.max(1, Math.round(r.duration_min))) })); setEta({ t: r.traffic_live ? `${Math.round(r.duration_min)} min with live traffic (${r.free_flow_min} min without) · Traffic by TomTom` : `${Math.round(r.duration_min)} min (no live traffic available: estimated from the road network)` }); }
+    catch (e) { setEta({ t: e instanceof Error ? e.message : "Couldn't estimate the drive time.", bad: true }); } finally { setEtaBusy(false); } };
   useEffect(() => { const x = scheduleOf(row); setF({ dep: toLocalInput(x.departure), arr: toLocalInput(x.arrival), drive: x.drive_min === null || x.drive_min === undefined ? "" : String(x.drive_min), delay: String(x.delay_min || 0) }); }, [row.booking_code, row.status, row.intercity_departure, row.delay_min]); // eslint-disable-line react-hooks/exhaustive-deps
   const dep = fromLocalInput(f.dep), arr = fromLocalInput(f.arr);
   const prev = dep || arr ? computeBuffers({ departure: dep, arrival: arr, driveMin: f.drive === "" ? null : Number(f.drive), delayMin: Number(f.delay) || 0 }) : null; const lines = bufferLines(prev);
@@ -127,6 +134,9 @@ export function SchedulePanel({ row, save, onSaved }: { row: Row; save: (patch: 
         <label className="text-xs font-bold text-slate-700">Intercity arrival<input type="datetime-local" aria-label="Intercity arrival" className={field} value={f.arr} onChange={(e) => setF({ ...f, arr: e.target.value })} /></label>
         <label className="text-xs font-bold text-slate-700">Drive time home → station (min)<input aria-label="Drive minutes" inputMode="numeric" className={field} value={f.drive} onChange={(e) => setF({ ...f, drive: e.target.value.replace(/[^\d]/g, "") })} placeholder="unknown = 45 assumed" /></label>
         <label className="text-xs font-bold text-slate-700">Delay announced (min)<input aria-label="Delay minutes" inputMode="numeric" className={field} value={f.delay} onChange={(e) => setF({ ...f, delay: e.target.value.replace(/[^\d]/g, "") })} /></label></div>
+      <div className="space-y-1 rounded-lg border border-slate-200 p-2"><div className="grid grid-cols-2 gap-2"><input aria-label="Pickup address" className={field} value={addr.from} onChange={(e) => setAddr({ ...addr, from: e.target.value })} placeholder="Pickup address" /><input aria-label="Station" className={field} value={addr.to} onChange={(e) => setAddr({ ...addr, to: e.target.value })} placeholder="Station / airport" /></div>
+        <button type="button" data-testid="eta-btn" disabled={etaBusy} onClick={estimate} className="w-full rounded-lg border border-blue-700 bg-blue-50 py-1.5 text-xs font-extrabold text-blue-800 disabled:opacity-50">{etaBusy ? "Checking traffic…" : "Estimate drive time with live traffic"}</button>
+        {eta && <p role={eta.bad ? "alert" : "status"} data-testid="eta-msg" className={`text-xs font-bold ${eta.bad ? "text-red-700" : "text-emerald-700"}`}>{eta.t}</p>}</div>
       {lines.length > 0 && <ul className="rounded-lg bg-slate-100 p-2 text-xs text-slate-800" data-testid="schedule-preview">{lines.map((l) => <li key={l.key} className="flex justify-between gap-2"><span>{l.label}</span><span className="font-mono font-bold">{fmtStamp(l.at)}{l.was !== null && l.was !== l.at ? <span className="ml-1 text-slate-400 line-through">{fmtStamp(l.was)}</span> : null}</span></li>)}{prev?.warnings.map((w) => <li key={w} className="font-semibold text-amber-800">{w}</li>)}</ul>}
       <button type="button" data-testid="schedule-save" disabled={busy} onClick={run} className="w-full rounded-xl bg-blue-700 py-2.5 font-bold text-white disabled:opacity-50">{busy ? "Saving…" : "Save schedule"}</button>
       {msg && <p role={msg.bad ? "alert" : "status"} data-testid="schedule-msg" className={`text-sm font-bold ${msg.bad ? "text-red-700" : "text-emerald-700"}`}>{msg.t}</p>}

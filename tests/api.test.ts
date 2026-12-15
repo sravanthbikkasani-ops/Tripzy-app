@@ -100,7 +100,7 @@ describe("hotels (Hotelbeds)", () => {
     expect(o.rates[0].total).toBe(6000); expect(o.rates[0].cancellation_rules[0].refund_percent).toBe(0); // cheapest is the non-refundable rate
     const b = o.rates[1]; expect(b.total).toBe(7200); expect(b.net_per_night).toBe(2400); expect(b.taxes).toEqual([]); expect(b.board).toMatch(/payable at the hotel/);
     expect(b.cancellation_rules.map((x: any) => x.refund_percent)).toEqual([100, 50]);
-    expect(o.photos[0]).toMatchObject({ url: "https://photos.hotelbeds.com/giata/bigger/11/111/a.jpg", room_code: "DBL.ST" }); expect(r.body.provider.state).toBe("live");
+    expect(o.photos[0]).toMatchObject({ url: "https://photos.hotelbeds.com/giata/xl/11/111/a.jpg", room_code: "DBL.ST", fallbacks: ["https://photos.hotelbeds.com/giata/bigger/11/111/a.jpg", "https://photos.hotelbeds.com/giata/11/111/a.jpg"] }); expect(r.body.provider.state).toBe("live");
   });
   it("EUR search: totals are converted, cancellation % unchanged, rate disclosed", async () => {
     resetFxCache(); const calls = mocks("EUR"); const base = globalThis.fetch as any;

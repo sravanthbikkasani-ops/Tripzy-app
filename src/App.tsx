@@ -12,7 +12,7 @@ import {
   Heart, MapPin, Locate, Clock, Check, Mic, Send, Phone, AlertTriangle, ExternalLink, MessageCircle, Copy, Loader2, Wifi,
   Coffee, Waves, Dumbbell, Wind, ParkingCircle, Flower2, Droplets, ArrowUpRight, X, RefreshCw, Navigation, Star, BedDouble, Ticket, Landmark, Utensils, Lock, LogOut, Upload, Plus, Save, Sun, Moon, Share2, ScanLine, GripVertical, Pencil, Trash2, ArrowLeftRight, CloudRain, Undo2, Home, ArrowRight, Glasses, Smartphone, Orbit, Eye, Camera, Footprints, Ship, TramFront, Film,
 } from "lucide-react";
-import { commonsPhoto } from "./utils/mediaClient";
+import { commonsPhoto, fetchMedia } from "./utils/mediaClient";
 import { DOMESTIC_ID_TYPES, NATIONALITIES, INTL_NOTE, idLabel, isInternationalDest, isInternationalTraveler, validateId } from "./utils/travelerId";
 import { appTripToDirector } from "./utils/tripToDirector";
 import { DndContext, DragOverlay, PointerSensor, TouchSensor, closestCorners, useSensor, useSensors, useDroppable } from "@dnd-kit/core";
@@ -22,6 +22,8 @@ import { CSS } from "@dnd-kit/utilities";
 import VoicePromptInput from "./components/VoicePromptInput";
 import { tripToPlan } from "./utils/tripAdapter";
 import { api, ApiError, isPending } from "./services/api";
+import StayMediaButton from "./components/StayMedia";
+import MapCredits from "./components/MapCredits";
 import { fmtTime, fmtDur, nextSaturdayIso, liveTransport } from "./utils/liveSearch";
 const PlannerPage = React.lazy(() => import("./pages/PlannerPage"));
 const CheckoutPage = React.lazy(() => import("./pages/CheckoutPage"));
@@ -222,7 +224,7 @@ const STATUS_NOTE = {
 const U = (id) => `https://images.unsplash.com/${id}?auto=format&fit=crop&w=900&q=80`;
 const HOTEL_IMGS = ["photo-1566073771259-6a8506099945", "photo-1520250497591-112f2f40a3f4", "photo-1571896349842-33c89424de2d", "photo-1582719508461-905c673771fd", "photo-1551882547-ff40c63fe5fa", "photo-1564501049412-61c2a3083791", "photo-1542314831-068cd1dbfeeb", "photo-1445019980597-93fa8acb246c", "photo-1578683010236-d716f9a3f461", "photo-1455587734955-081b22074882", "photo-1518733057094-95b53143d2a7", "photo-1496417263034-38ec4f0b665a", "photo-1611892440504-42a792e24d32", "photo-1590490360182-c33d57733427", "photo-1582719478250-c89cae4dc85b", "photo-1566665797739-1674de7a421a", "photo-1631049307264-da0ec9d70304", "photo-1618773928121-c32242e63f39", "photo-1584132967334-10e028bd69f7", "photo-1522771739844-6a9f6d5f14af", "photo-1540518614846-7eded433c457", "photo-1590381105924-c72589b9ef3f"].map(U);
 /* Card photo: the property's OWN photo when the listing has one (Hotelbeds / Google Hotels), else a distinct interior from the pool. idx = position in the visible list, so consecutive cards never repeat a photo. */
-const stayImg = (s, idx = 0) => { const n = HOTEL_IMGS.length; const own = s?.photo || (Array.isArray(s?.photos) ? s.photos[0] : ""); const pick = [0, 1].map((k) => HOTEL_IMGS[(idx + k * 11) % n]); return own ? [own, ...pick] : pick; };
+const stayImg = (s, idx = 0, pool = HOTEL_IMGS) => { const n = pool.length; const own = s?.photo || (Array.isArray(s?.photos) ? s.photos[0] : ""); const alt = Array.isArray(s?.photoObjs) ? (s.photoObjs[0]?.fallbacks || []) : []; const pick = [0, 1].map((k) => pool[(idx + k * 11) % n]); return own ? [own, ...alt, ...pick] : pick; };
 /* "View Room Visuals": up to 4 views per hotel. Own listing photos first; remaining slots come from a hotel-specific walk through the pool (different start and step per hotel), so two hotels never show the same gallery. */
 const hotelGallery = (o, idx = 0) => {
   const n = HOTEL_IMGS.length; const step = [5, 7, 3, 9].find((k) => k % 2 === 1 && k % 11 !== 0 && n % k !== 0) || 5; const own = arr(o?.photos);
@@ -451,7 +453,7 @@ function cleanStay(s, nights, rooms, area0 = "") {
     stars, perNight, totalStay, rating: Math.round(rating * 10) / 10, roomType: String(s?.roomType || "Standard Room"),
     amenities: amenities.length ? amenities : ["Free Wi-Fi", "AC Room", "24h Reception"], note: scrub(s?.note || "Clean rooms, verified location"), custom: !!s?.custom,
     photos: (Array.isArray(s?.photos) ? s.photos : []).map(String).filter((u) => /^https:\/\//.test(u)).slice(0, 6), source: String(s?.source || ""), est, reviews: Math.max(0, Math.round(Number(s?.reviews) || 0)),
-    ...(s?.panorama ? { panorama: String(s.panorama) } : {}), ...(s?.rateKey ? { rateKey: String(s.rateKey), hotelCode: String(s.hotelCode || ""), liveTotal: Math.round(Number(s.liveTotal) || 0) } : {}),
+    ...(s?.panorama ? { panorama: String(s.panorama) } : {}), ...(Number.isFinite(s?.lat) && Number.isFinite(s?.lng) ? { lat: Number(s.lat), lng: Number(s.lng) } : {}), ...(Array.isArray(s?.photoObjs) && s.photoObjs.length ? { photoObjs: s.photoObjs.slice(0, 14) } : {}), ...(s?.rateKey ? { rateKey: String(s.rateKey), hotelCode: String(s.hotelCode || ""), liveTotal: Math.round(Number(s.liveTotal) || 0) } : {}),
   };
 }
 /* Well-known properties for offline planning: [name, area, type, stars, ₹ per room per night (estimate), rating, room category, amenities] */
@@ -928,7 +930,7 @@ const geoCache = new Map(); let geoChain = Promise.resolve();
 function geoCode(q0) {
   if (COORD_RE.test(String(q0 || ""))) return Promise.resolve(parseLatLng(q0));
   const q = String(q0 || "").replace(/\([^)]*\)/g, "").replace(/\s+/g, " ").trim();
-  if (!q) return Promise.resolve(null);
+  if (q.length < 3) return Promise.resolve(null); /* never look up one or two typed letters */
   if (geoCache.has(q)) return Promise.resolve(geoCache.get(q));
   const run = async () => {
     if (geoCache.has(q)) return geoCache.get(q);
@@ -960,6 +962,7 @@ const fmtLeg = (l) => (l ? `${l.km >= 10 ? Math.round(l.km) : l.km.toFixed(1)} k
 
 /* ---------- Hybrid hotel data: SerpApi (Google Hotels, live INR rates) first, Gemini AI as automatic fallback ---------- */
 const serp = { until: 0, why: "" };
+const TRIAL_PILL = "Curated trial rates · Exact rate confirmed before payment";
 const hotelCache = new Map();
 const istTomorrowIso = () => new Date(Date.now() + 5.5 * 36e5 + 864e5).toISOString().slice(0, 10);
 const isoDay = (d) => { const x = new Date(d); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; };
@@ -1023,12 +1026,12 @@ async function fetchHotels({ dest, ci, nights, pax, rooms, maxPN = 0, exclude = 
       const list = (r.offers || []).filter((o) => o.rates?.length).map((o) => {
         const rate = o.rates[0];
         return cleanStay({ name: o.name, area: o.area || short, type: "Hotel", stars: o.stars, rating: o.rating || 0, perNight: Math.round(rate.total / nn / rr), liveTotal: rate.total, roomType: rate.room_name, amenities: [rate.board].filter(Boolean),
-          photos: (o.photos || []).map((p) => p.url), panorama: o.is_360_verified ? o.panorama_url : undefined, note: `Live rate from Hotelbeds · ${rate.board}`, source: "hotelbeds", rateKey: rate.rate_key, hotelCode: o.hotel_code }, nights, rooms, short);
+          photos: (o.photos || []).map((p) => p.url), photoObjs: o.photos || [], lat: o.coords?.lat, lng: o.coords?.lng, panorama: o.is_360_verified ? o.panorama_url : undefined, note: `Live rate from Hotelbeds · ${rate.board}`, source: "hotelbeds", rateKey: rate.rate_key, hotelCode: o.hotel_code }, nights, rooms, short);
       }).filter((x) => x.name && x.perNight > 0 && !seen.has(x.name.toLowerCase()));
       if (list.length) out = { list, source: "hotelbeds", next: "" };
       else liveNote = { kind: "info", text: `Hotelbeds has no available rooms near ${short} for these dates. Showing other sources below.` };
     } catch (e) {
-      liveNote = isPending(e) ? { kind: "pending", text: `Live Hotelbeds search isn't connected on the server yet (${e.message}). Showing estimates below.` } : { kind: "error", text: `Live hotel search failed: ${e?.message || "unknown error"}${e?.status ? ` (HTTP ${e.status})` : ""}. Showing estimates below.` };
+      liveNote = isPending(e) ? { kind: "pending", text: `Live Hotelbeds search isn't connected on the server yet (${e.message}). Showing estimates below.` } : { kind: "trial", text: TRIAL_PILL }; /* any live-search failure (403 quota, 502, network) is shown as a calm trial-rates pill, never a red error */
     }
   }
   if (!out && SERPAPI_KEY && Date.now() >= serp.until && (!exclude.length || pageToken)) {
@@ -1044,7 +1047,7 @@ async function fetchHotels({ dest, ci, nights, pax, rooms, maxPN = 0, exclude = 
     catch (e) { console.warn("Tripzy: Gemini hotels unavailable, using built-in list:", e?.message); out = { list: makeStays(short, nights, rooms, 1, maxPN, student).map((x) => ({ ...x, source: "offline" })).filter((x) => !seen.has(x.name.toLowerCase())), source: "offline", next: "" }; }
   }
   if (liveNote) out = { ...out, liveNote };
-  if (out.source !== "offline" && !(liveNote && liveNote.kind === "error")) hotelCache.set(key, { at: Date.now(), v: out });
+  if (out.source !== "offline" && !(liveNote && (liveNote.kind === "error" || liveNote.kind === "trial"))) hotelCache.set(key, { at: Date.now(), v: out });
   return out;
 }
 
@@ -2036,7 +2039,7 @@ function TripzyInner() {
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [city, setCity] = useState("Goa"); const [cityIn, setCityIn] = useState("");
-  const [stays, setStays] = useState([]); const [staysBusy, setStaysBusy] = useState(false); const [staysNote, setStaysNote] = useState(null);
+  const [stayPool, setStayPool] = useState(HOTEL_IMGS); const [stays, setStays] = useState([]); const [staysBusy, setStaysBusy] = useState(false); const [staysNote, setStaysNote] = useState(null);
   const [search, setSearch] = useState(""); const [moreOpen, setMoreOpen] = useState({ trending: false, weekend: false }); const [vw, setVw] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1024)); useEffect(() => { const h = () => setVw(window.innerWidth); window.addEventListener("resize", h); return () => window.removeEventListener("resize", h); }, []); const [immersive, setImmersive] = useState(null); const [xrStay, setXrStay] = useState(null);
   const [tm, setTm] = useState("Buses"); const [tFrom, setTFrom] = useState("Bengaluru"); const [tTo, setTTo] = useState("Goa");
   const [tDate, setTDate] = useState(() => new Date(Date.now() + 864e5).toISOString().slice(0, 10)); const [tRet, setTRet] = useState(""); const [tPax, setTPax] = useState("2");
@@ -2518,6 +2521,8 @@ Return ONLY valid JSON matching this exact schema:
         tags: [x.stars >= 4 || x.rating >= 4.5 ? "4+ Stars" : "", /beach|sea\b|shore/i.test(`${x.name} ${x.area} ${x.amenities.join(" ")}`) ? "Beachfront" : "", /pool/i.test(x.amenities.join(" ")) ? "Pool" : "", x.perNight <= 1500 ? "Budget" : ""].filter(Boolean), about: x.note || "", source: x.source, rateKey: x.rateKey, liveTotal: x.liveTotal, stars: x.stars }));
     } catch (e) { list = sampleStays(cc); setStaysNote(e?.liveNote || { kind: "pending", text: "Showing sample stays: live hotel search returned nothing." }); setStaysSrc(""); }
     setStays(list); setStaysBusy(false);
+    /* stays with no picture of their own (trial / estimate rates) get REAL photos of the destination (Wikimedia, free) instead of generic stock; only after the user opened this city's stays */
+    if (list.some((x) => !(x.photos || []).length)) void fetchMedia(cc).then((m) => { const real = (m.photos || []).filter((p) => p.source === "wikimedia").map((p) => p.url); if (real.length >= 2) setStayPool(real.slice(0, 12)); });
   };
   useEffect(() => { if (screen === "stays" && !stays.length && !staysBusy) openStays(city, false); /* eslint-disable-next-line */ }, [screen]);
   const toggleSave = (n) => setSaved((p) => { const x = p.includes(n) ? p.filter((y) => y !== n) : [...p, n]; lsSet("tripzy_saved", x); return x; });
@@ -2714,12 +2719,13 @@ Return ONLY valid JSON matching this exact schema:
           const here = coords || BENGALURU; const originCity = (coords ? (pickup.split(",")[0] || "your location") : "Bengaluru").trim();
           const trending = DEST.map((d) => { const rk = roadKmTo(here, d); return { ...d, rk, fare: realStartingFare(d, rk) }; });
           const weekend = WEEKEND_SPOTS.map((d) => { const rk = roadKmTo(here, d); return { ...d, rk, fare: realStartingFare(d, rk) }; }).filter((d) => d.rk <= 300).sort((a, b) => a.rk - b.rk);
-          const gridCls = "mx-auto flex w-full max-w-6xl flex-wrap items-stretch gap-4 px-4 pb-3 pt-3";
-          const cols = vw >= 1024 ? 4 : vw >= 768 ? 3 : 2; const FIRST = cols * 2 - 1; /* two full rows minus one slot: "+ More" always sits inline, right of the last visible card */ const shown = (list, k) => (moreOpen[k] ? list : list.slice(0, FIRST));
-          const MoreBtn = ({ k, total }) => (total > FIRST ? <button type="button" onClick={() => setMoreOpen((m) => ({ ...m, [k]: !m[k] }))} aria-expanded={!!moreOpen[k]} aria-label={moreOpen[k] ? "Show fewer" : `Show ${total - FIRST} more`} className="inline-flex items-center gap-1 self-center rounded-full border border-blue-700 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 shadow-sm">{moreOpen[k] ? "Show less" : "+ More"}</button> : null);
+          const gridCls = "mx-auto grid w-full max-w-6xl grid-cols-1 items-stretch gap-4 px-4 pb-3 pt-3 sm:grid-cols-2 lg:grid-cols-4";
+          /* Rows are always complete at 2 and 4 per row: collapsed = 7 cards + "+ More" (8 cells); expanded = the largest multiple of 4 (or an even count under 4) so no single card sits alone. */
+          const evenFit = (list) => { const n = list.length; return list.slice(0, n >= 4 ? n - (n % 4) : n - (n % 2)); }; const FIRST = 7; const shown = (list, k) => (list.length <= 8 ? evenFit(list) : moreOpen[k] ? evenFit(list) : list.slice(0, FIRST));
+          const MoreBtn = ({ k, total }) => (total > 8 ? <button type="button" onClick={() => setMoreOpen((m) => ({ ...m, [k]: !m[k] }))} aria-expanded={!!moreOpen[k]} aria-label={moreOpen[k] ? "Show fewer" : `Show ${total - FIRST} more`} data-testid={`more-${k}`} className={`inline-flex items-center justify-center gap-1 self-center rounded-full border border-blue-700 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 shadow-sm ${moreOpen[k] ? "col-span-full justify-self-center" : "justify-self-center"}`}>{moreOpen[k] ? "Show less" : "+ More"}</button> : null);
           const pv360 = (d, e) => { e?.stopPropagation?.(); setImmersive({ title: d.name, photos: [] }); };
           const cardShell = (d, onOpen, children) => (<div key={d.name} role="button" tabIndex={0} data-dest-card={d.name} onClick={onOpen} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen())} className={cardCls(d.name, d.kind)}>{children}</div>);
-          const cardCls = (n, kind) => `relative block h-72 w-[calc(50%-0.5rem)] cursor-pointer overflow-hidden rounded-2xl bg-gradient-to-br text-left md:h-80 md:w-[calc(33.333%-0.75rem)] lg:w-[calc(25%-0.75rem)] ${DEST_BG[n] || WEEKEND_BG[kind] || "from-sky-400 to-blue-900"}`;
+          const cardCls = (n, kind) => `relative block h-72 w-full cursor-pointer overflow-hidden rounded-2xl bg-gradient-to-br text-left md:h-80 ${DEST_BG[n] || WEEKEND_BG[kind] || "from-sky-400 to-blue-900"}`;
           return (<>
             <div className="mx-auto w-full max-w-6xl px-4 pt-6"><h2 className="text-xl font-extrabold text-slate-900">Trending Destinations</h2><p className="text-sm text-slate-500">Your next great Indian escape. Fares are estimates from {originCity}.</p></div>
             <div className={gridCls}>
@@ -2758,6 +2764,7 @@ Return ONLY valid JSON matching this exact schema:
                   </div></>)))}
               <MoreBtn k="weekend" total={weekend.length} />
             </div>
+            <div className="mx-auto w-full max-w-6xl px-4 pb-6 pt-2"><MapCredits /></div>
           </>);
         })()}
       </div>
@@ -2780,18 +2787,20 @@ Return ONLY valid JSON matching this exact schema:
             <button key={k} onClick={() => setChips((c) => ({ ...c, [k]: !c[k] }))} className={`shrink-0 rounded-full border px-4 py-1.5 text-sm font-semibold ${chips[k] ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 bg-white text-slate-900"}`}>{l}</button>))}</div>
         <p className="px-4 py-2 text-xs text-slate-600">{staysBusy ? `Finding stays in ${city}…` : `${f.length} of ${stays.length} stays in ${city} · ${chips.price ? "Price low to high" : "Popular first"}`}</p>
         <p className="px-4 pb-1 text-[11px] text-slate-600">{staysSrc === "hotelbeds" ? "Live rates from Hotelbeds, taxes included. The final price is re-checked when you book." : staysSrc === "serpapi" ? "Live nightly rates from Google Hotels (via SerpApi)." : staysSrc === "gemini" ? "AI-estimated rates." : "Prices are estimates."} The exact rate is confirmed by Tripzy before payment.</p>
-        {staysNote && <p className={`mx-4 mb-2 rounded-lg px-3 py-2 text-xs font-semibold ${staysNote.kind === "error" ? "bg-red-100 text-red-900" : staysNote.kind === "info" ? "bg-blue-100 text-blue-900" : "bg-amber-100 text-amber-900"}`}>{staysNote.text}</p>}
+        {staysNote?.kind === "trial" && <p data-testid="trial-pill" className="mx-4 mb-2 inline-block rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-700">{staysNote.text}</p>}
+        {staysNote && staysNote.kind !== "trial" && <p className={`mx-4 mb-2 rounded-lg px-3 py-2 text-xs font-semibold ${staysNote.kind === "error" ? "bg-red-100 text-red-900" : staysNote.kind === "info" ? "bg-blue-100 text-blue-900" : "bg-amber-100 text-amber-900"}`}>{staysNote.text}</p>}
         {staysBusy && <div className="flex justify-center py-12"><Loader2 size={32} className="animate-spin text-blue-700" /></div>}
         {!staysBusy && !f.length && <p className="px-4 py-8 text-center text-sm text-slate-600">No stays match these filters. Turn one off.</p>}
         </div>
         <div className="mx-auto grid w-full max-w-6xl grid-cols-2 gap-3 px-3 pb-6 md:grid-cols-3 md:gap-4 md:px-4 lg:grid-cols-4">
           {f.map((x, fi) => (
-            <button key={x.name} onClick={() => { setStay(x); go("detail"); }} className="block w-full overflow-hidden rounded-2xl border border-slate-200 bg-white text-left">
-              <Img src={stayImg(x, fi)} kind={x.tags.includes("Beachfront") ? "beach" : "hills"} cls="h-44"><span className="absolute left-3 top-3 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-bold text-white">{x.type}</span>
+            <div key={x.name} role="button" tabIndex={0} onClick={() => { setStay(x); go("detail"); }} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); setStay(x); go("detail"); } }} className="block w-full cursor-pointer overflow-hidden rounded-2xl border border-slate-200 bg-white text-left">
+              <Img src={stayImg(x, fi, stayPool)} kind={x.tags.includes("Beachfront") ? "beach" : "hills"} cls="h-44"><span className="absolute left-3 top-3 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-bold text-white">{x.type}</span>
                 <div className="absolute inset-x-3 bottom-2 text-white"><div className="font-extrabold">{x.name}</div><div className="text-xs">{x.area} · {x.reviews.toLocaleString("en-IN")} reviews</div></div></Img>
               <div className="p-3"><div className="flex flex-wrap gap-1">{x.tags.map((t) => <span key={t} className="rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-bold text-blue-900">{t}</span>)}<span className="rounded-md bg-emerald-600 px-1.5 py-0.5 text-xs font-bold text-white">{x.rating}</span></div>
+                <div className="mt-2"><StayMediaButton name={x.name} city={city} lat={x.lat} lng={x.lng} photos={x.photoObjs} geocode={geoCode} /></div>
                 <div className="mt-2 flex items-end justify-between"><span className="text-xs font-bold text-emerald-700">Free cancellation</span><span className="text-right text-lg font-extrabold text-blue-800">{inr(x.price)}<span className="text-xs font-medium text-slate-500"> /night</span><div className="text-[11px] font-medium text-slate-500">{inr(x.price * nights * rooms)} for {nights} night{nights > 1 ? "s" : ""}{rooms > 1 ? ` · ${rooms} rooms` : ""}</div></span></div></div>
-            </button>))}
+            </div>))}
         </div>
       </div>
     );
@@ -2802,13 +2811,14 @@ Return ONLY valid JSON matching this exact schema:
     const am = AMEN.filter(([l]) => (l !== "Pool" || sd.tags.includes("Pool")) && (l !== "Beach access" || sd.tags.includes("Beachfront")));
     return (
       <div className="pb-24">
-        <Img src={stayImg(sd)} kind={sd.tags.includes("Beachfront") ? "beach" : "hills"} cls="h-64">
+        <Img src={stayImg(sd, 0, stayPool)} kind={sd.tags.includes("Beachfront") ? "beach" : "hills"} cls="h-64">
           <div className="absolute left-3 top-3"><Round onClick={back} label="Back"><ChevronLeft size={20} /></Round></div>
           <div className="absolute right-3 top-3"><Round onClick={() => toggleSave(sd.name)} label="Save"><Heart size={18} className={saved.includes(sd.name) ? "fill-red-600 text-red-600" : ""} /></Round></div>
-          <span className="absolute bottom-3 right-3 rounded-full bg-black/70 px-2.5 py-1 text-xs font-bold text-white">1 / 12</span></Img>
+          {(sd.photos || []).length > 1 && <span className="absolute bottom-3 right-3 rounded-full bg-black/70 px-2.5 py-1 text-xs font-bold text-white">{(sd.photos || []).length} photos</span>}</Img>
         <div className="space-y-4 p-4">
           <div className="flex items-start justify-between gap-2"><div><h1 className="text-xl font-extrabold text-slate-900">{sd.name}</h1><p className="text-sm text-slate-600">{sd.area}, {city} · {sd.type}</p></div>
             <span className="flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-sm font-bold text-white"><Star size={12} />{sd.rating}</span></div>
+          <StayMediaButton name={sd.name} city={city} lat={sd.lat} lng={sd.lng} photos={sd.photoObjs} geocode={geoCode} className="!px-4 !py-2 !text-sm" />
           <div><h2 className="mb-2 font-extrabold text-slate-900">Amenities</h2>
             <div className="grid grid-cols-4 gap-3">{am.map(([l, I]) => (<div key={l} className="flex flex-col items-center gap-1 text-center text-xs text-slate-700"><span className="rounded-xl bg-blue-100 p-3 text-blue-700"><I size={18} /></span>{l}</div>))}</div></div>
           <div><h2 className="mb-1 font-extrabold text-slate-900">About</h2><p className="text-sm text-slate-600">{sd.about || `A well-reviewed ${sd.type.toLowerCase()} in ${sd.area}.`}</p></div>
@@ -3523,7 +3533,7 @@ Return ONLY valid JSON matching this exact schema:
             const fit = all ? routePoints.map((x) => geo[x.query]).filter(Boolean) : null;
             return <div data-testid="map-card" className={`${card} overflow-hidden p-1.5`}><div className="overflow-hidden rounded-xl"><MapEmbed title="Route Map" coords={all ? null : geo[sel.query] || null} query={all ? "" : sel.query} fit={fit} region={coords} /></div></div>;
           })()}
-          <p className="text-[11px] text-slate-500">Map data © OpenStreetMap contributors · routing by OSRM · free, no map fees.</p>
+          <MapCredits className="!text-left" />
           <Fld label="Starting pickup address (live GPS)"><input className={inp} value={pickup} onChange={(e) => { setPickup(e.target.value); setCoords(null); }} /></Fld>
           <Primary cls="!py-2.5 !text-sm" onClick={async () => { await locateMe(); setMapIdx(0); }}>
             {locating ? <Loader2 size={16} className="animate-spin" /> : <Locate size={16} />}Update Live Starting GPS Pin

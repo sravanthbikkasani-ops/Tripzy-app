@@ -221,15 +221,19 @@ export async function loadFilmAssets(tl: Timeline, timeoutMs = 12_000): Promise<
   const A: FilmAssets = { images: new Map(), videos: new Map() }; const urls = new Set<string>(); const clips = new Set<string>();
   for (const s of tl.scenes) { if (s.media.image) urls.add(s.media.image); s.media.images?.forEach((u) => urls.add(u)); if (s.media.videoClipUrl) clips.add(s.media.videoClipUrl); }
   const tryLoad = (u: string) => new Promise<HTMLImageElement | null>((res) => { if (typeof Image === "undefined") return res(null); const i = new Image(); i.crossOrigin = "anonymous"; i.decoding = "async"; let fin = false; const done = (ok: boolean) => { if (fin) return; fin = true; res(ok && i.complete && i.naturalWidth > 0 ? i : null); }; i.onload = () => done(true); i.onerror = () => done(false); setTimeout(() => done(false), timeoutMs); i.src = u; });
-  const isPano = new Set(tl.scenes.filter((x) => x.type === "panorama-360" && x.media.image).map((x) => x.media.image!));
+  const isPano = new Set(tl.scenes.filter((x) => x.type === "panorama-360" && x.media.image).map((x) => x.media.image!)); const real = new Set(tl.scenes.filter((x) => x.media.real && x.media.image).map((x) => x.media.image!));
+  /** direct (crossOrigin anonymous) first; if the host sends no CORS headers, the same picture through our own domain (allow-listed hosts only) so the canvas never taints */
+  const viaProxy = (u: string) => (/^https:\/\/(upload\.wikimedia\.org|photos\.hotelbeds\.com|[^/]*fbcdn\.net|[^/]*mapillary\.com|images\.unsplash\.com)\//.test(u) ? `/api/routes?action=img&u=${encodeURIComponent(u)}` : "");
+  const loadReal = async (u: string) => (await tryLoad(u)) ?? (viaProxy(u) ? await tryLoad(viaProxy(u)) : null);
   /** photos: requested URL → a verified-CORS fallback photo → a drawn illustration. panoramas: requested URL → a curated genuine equirectangular panorama → an ordinary photo (flagged, drawn as a photo, never as a fake 360° ring). */
   A.panoOk = new Set();
   const loadImg = async (u: string) => {
+    if (real.has(u)) { const got = await loadReal(u); A.images.set(u, got ?? illustration(u, false)); return; } // a real picture of THIS place: its own gradient/illustration if it fails, never unrelated stock
     if (isPano.has(u)) {
-      for (const cand of [u, ...SAFE_PANOS.filter((x) => x !== u)]) { const c = await checkPanorama(cand); if (c.ok) { const img = await tryLoad(c.url); if (img) { A.images.set(u, img); A.panoOk!.add(u); return; } } }
+      { const c = await checkPanorama(u); if (c.ok) { const img = await tryLoad(c.url); if (img) { A.images.set(u, img); A.panoOk!.add(u); return; } } } // only the genuine panorama itself: no substitute 360°
       const ph = await tryLoad(SAFE_PHOTOS[hashStr(u) % SAFE_PHOTOS.length]); A.images.set(u, ph ?? illustration(u, false)); return;
     }
-    let got = await tryLoad(u); if (!got) { const alt = SAFE_PHOTOS[hashStr(u) % SAFE_PHOTOS.length]; if (alt !== u) got = await tryLoad(alt); } A.images.set(u, got ?? illustration(u, false));
+    let got = await loadReal(u); if (!got) { const alt = SAFE_PHOTOS[hashStr(u) % SAFE_PHOTOS.length]; if (alt !== u) got = await tryLoad(alt); } A.images.set(u, got ?? illustration(u, false));
   };
   const loadVid = (u: string) => new Promise<void>((res) => { const v = document.createElement("video"); v.crossOrigin = "anonymous"; v.muted = true; v.loop = true; v.playsInline = true; const done = (ok: boolean) => { A.videos.set(u, ok ? v : null); res(); }; v.oncanplay = () => done(true); v.onerror = () => done(false); setTimeout(() => done(false), timeoutMs); v.src = u; v.load(); });
   await Promise.all([...[...urls].map(loadImg), ...[...clips].map(loadVid)]); return A;

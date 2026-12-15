@@ -12,7 +12,7 @@ beforeEach(() => srvMediaClear());
 describe("AI Video Director", () => {
   it("teaser is exactly 15 s and contains all 5 scene types, back to back", async () => {
     const tl = await buildVideoTimeline(SAMPLE_TRIP, { mode: "teaser" });
-    expect(tl.total).toBe(TEASER_SECONDS); expect([...types(tl)].sort()).toEqual([...SCENE_TYPES].sort());
+    expect(tl.total).toBe(TEASER_SECONDS); expect([...types(tl)].sort()).toEqual(SCENE_TYPES.filter((t) => t !== "panorama-360").sort()); /* the film never fakes a 360° scene */
     let c = 0; for (const s of tl.scenes) { expect(s.start).toBeCloseTo(c, 5); expect(s.duration).toBeGreaterThan(0); c += s.duration; } expect(c).toBeCloseTo(15, 5);
   });
   it("full tour is at least 120 s with all 5 scene types, narration and a bottom caption on every scene", async () => {
@@ -22,7 +22,7 @@ describe("AI Video Director", () => {
     for (const s of tl.scenes) { expect(s.caption.title).toBeTruthy(); expect(s.media).toBeTruthy(); }
   });
   it("pads to 2 minutes even with one stop and zero photos or panoramas", async () => {
-    const tl = await buildVideoTimeline(tiny(), { mode: "full" }); expect(tl.total).toBeGreaterThanOrEqual(120); expect([...types(tl)].sort()).toEqual([...SCENE_TYPES].sort());
+    const tl = await buildVideoTimeline(tiny(), { mode: "full" }); expect(tl.total).toBeGreaterThanOrEqual(120); expect([...types(tl)].sort()).toEqual(SCENE_TYPES.filter((t) => t !== "panorama-360").sort());
     expect(tl.scenes.some((s) => /HIGHLIGHTS/i.test(s.caption.kicker))).toBe(true);
   });
   it("uses Gemini output when /api/plan answers, and falls back offline when it throws", async () => {
@@ -93,12 +93,19 @@ describe("animated route-map trace scenes", () => {
   });
   it("the 15 s teaser keeps one route scene and stays exactly 15 s", async () => { const tl = await buildVideoTimeline(SAMPLE_TRIP, { mode: "teaser" }); expect(tl.total).toBe(15); expect(tl.scenes.filter((s) => s.type === "route-3d")).toHaveLength(1); });
 });
-describe("360° panorama scenes", () => {
-  it("use the supplied equirectangular panoramas, labelled 360° VR VIEW", async () => {
-    const tl = await buildVideoTimeline({ ...SAMPLE_TRIP, assets: { ...SAMPLE_TRIP.assets, panoramas: ["https://upload.wikimedia.org/a.jpg", "https://upload.wikimedia.org/b.jpg"] } }, { mode: "full" }); const p = tl.scenes.filter((s) => s.type === "panorama-360");
-    expect(p.length).toBeGreaterThanOrEqual(2); expect(p[0].media.image).toBe("https://upload.wikimedia.org/a.jpg"); expect(p.every((x) => /360°/.test(x.caption.kicker))).toBe(true); expect(p[0].media.sample).toBeFalsy();
+describe("3-source film: route map, real photos, street level; never a fake 360°", () => {
+  it("no panorama scene is ever emitted, even when panoramas are supplied or missing", async () => {
+    const withPan = await buildVideoTimeline({ ...SAMPLE_TRIP, assets: { ...SAMPLE_TRIP.assets, panoramas: ["https://upload.wikimedia.org/a.jpg"] } }, { mode: "full" }); const none = await buildVideoTimeline(tiny(), { mode: "full" });
+    for (const tl of [withPan, none]) { expect(tl.scenes.some((x) => x.type === "panorama-360")).toBe(false); expect(tl.scenes.some((x) => x.media.sample)).toBe(false); }
   });
-  it("fall back to a curated equirectangular panorama and say it is a sample", async () => { const tl = await buildVideoTimeline(tiny(), { mode: "full" }); const p = tl.scenes.find((s) => s.type === "panorama-360")!; expect(okUrl(p.media.image)).toBe(true); expect(p.media.sample).toBe(true); expect(p.caption.line).toMatch(/sample/i); });
+  it("adds a route-map frame and a street-level frame (both real, same-origin) only when they were fetched", async () => {
+    const tl = await buildVideoTimeline(tiny(), { mode: "full", assets: { routeMap: "/api/routes?action=staticmap&flat=1&flng=2&tlat=3&tlng=4", streetPhoto: "/api/routes?action=img&u=x" } });
+    const map = tl.scenes.find((x) => /THE ROUTE/.test(x.caption.kicker))!; const st = tl.scenes.find((x) => /STREET LEVEL/.test(x.caption.kicker))!;
+    expect(map.media.real).toBe(true); expect(map.media.image).toMatch(/staticmap/); expect(map.caption.line).toMatch(/OpenStreetMap contributors · Powered by Geoapify/); expect(st.media.real).toBe(true); expect(st.caption.line).toMatch(/Mapillary/);
+    const plain = await buildVideoTimeline(tiny(), { mode: "full" }); expect(plain.scenes.some((x) => /THE ROUTE|STREET LEVEL/.test(x.caption.kicker))).toBe(false);
+    expect(tl.total).toBeGreaterThanOrEqual(120); for (const x of tl.scenes) expect(x.start).toBeGreaterThanOrEqual(0);
+  });
+  it("teaser stays exactly 15 s with the extra frames", async () => { const tl = await buildVideoTimeline(tiny(), { mode: "teaser", assets: { routeMap: "/m", streetPhoto: "/s" } }); expect(tl.total).toBe(TEASER_SECONDS); });
 });
 describe("film pictures are never blank", () => {
   it("failed or CORS-blocked images are replaced by a fallback photo, then an illustration", async () => {
@@ -219,9 +226,6 @@ describe("two voices: calm planner speech vs the exciting trailer narrator", () 
 });
 
 describe("360° always alive: exterior / surroundings fallback, never black", () => {
-  it("a place with no panorama still gets an equirectangular surroundings scene, labelled 360° VR VIEW, marked as sample", async () => {
-    const tl = await buildVideoTimeline(tiny(), { mode: "full" }); const p = tl.scenes.find((s) => s.type === "panorama-360")!; expect(p.caption.kicker).toMatch(/360° VR VIEW/); expect(okUrl(p.media.image)).toBe(true); expect(p.media.sample).toBe(true); expect(p.narration).toMatch(/three-sixty|spin|around/i);
-  });
   it("the drawn surroundings panorama is 2:1 (equirectangular) and its URL helper never throws", () => { const c = illustration("Goa", true); expect(c.width / c.height).toBe(2); expect(() => panoramaDataUrl("Goa")).not.toThrow(); });
   it("probeImage demands crossOrigin anonymous + complete + naturalWidth > 0", async () => {
     const seen: (string | null)[] = []; class Ok { crossOrigin: string | null = null; complete = false; naturalWidth = 0; onload: (() => void) | null = null; onerror: (() => void) | null = null; set src(u: string) { seen.push(this.crossOrigin); setTimeout(() => { if (/ok/.test(u)) { this.complete = true; this.naturalWidth = 4096; this.onload?.(); } else if (/zero/.test(u)) { this.complete = true; this.naturalWidth = 0; this.onload?.(); } else this.onerror?.(); }, 0); } }
@@ -282,14 +286,14 @@ describe("Pannellum only gets genuine equirectangular panoramas", () => {
     vi.spyOn(document, "createElement").mockImplementation(((t: string) => { if (t !== "canvas") return real(t); return { width: 0, height: 0, getContext: () => ctx, toBlob } as unknown as HTMLCanvasElement; }) as typeof document.createElement); (URL as unknown as { createObjectURL: () => string }).createObjectURL = () => "blob:resized";
     const big = await checkPanorama("u/huge"); expect(big).toMatchObject({ ok: true, resized: true, w: 4096, h: 2048, url: "blob:resized" }); expect(ctx.drawImage).toHaveBeenCalled(); vi.restoreAllMocks();
   });
-  it("viewer: with no genuine panorama it shows ordinary photos labelled 'not a 360° capture' (never a fake ring), and the chain is property → outdoor → sample", async () => {
+  it("viewer: with no genuine panorama it shows ordinary photos labelled 'not a 360° capture' (never a fake ring), and the chain is property → outdoor (no sample panoramas of other places)", async () => {
     dims({ "https://x/flat.jpg": [1600, 1000], "https://x/p.jpg": [1200, 800] }); const { default: V } = await import("../src/components/Pannellum360Viewer");
     const host = document.createElement("div"); document.body.appendChild(host); const root = createRoot(host); (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     await act(async () => { root.render(createElement(V, { panoramas: [{ url: "https://x/flat.jpg", label: "flat", kind: "outdoor" }], photos: ["https://x/p.jpg"], title: "Ooty" })); });
     for (let n = 0; n < 30 && !host.querySelector("[data-testid='pano-photo-fallback']"); n++) await act(async () => { await new Promise((r) => setTimeout(r, 30)); }); 
     expect(host.querySelector("[data-testid='pano-photo-fallback']")).toBeTruthy(); expect(host.textContent).toMatch(/not a 360° capture/); expect(host.querySelector("[data-testid='hotspot-pills']")).toBeNull(); await act(async () => root.unmount()); host.remove();
     const { toPanoItems } = await import("../src/utils/mediaClient"); const items = toPanoItems({ panoramas: [{ url: "https://upload.wikimedia.org/a.jpg", title: "A", source: "wikimedia" }, { url: "https://pannellum.org/images/alma.jpg", title: "S", source: "catalog" }], photos: [], hotel_photos: [], sources: { panoramas: "x", photos: "x" }, note: "" }, "https://tour/hotel.jpg");
-    expect(items.map((x) => x.kind)).toEqual(["property", "outdoor", "sample"]);
+    expect(items.map((x) => x.kind)).toEqual(["property", "outdoor"]);
   });
   it("the film treats a non-panorama as a photo: honest badge, no fake 360° sweep", async () => {
     const { loadFilmAssets } = await import("../src/utils/filmRenderer"); dims({ "https://x/flat.jpg": [1600, 1000] }); const tl = await buildVideoTimeline({ ...SAMPLE_TRIP, assets: { ...SAMPLE_TRIP.assets, panoramas: ["https://x/flat.jpg"] } }, { mode: "teaser" });
