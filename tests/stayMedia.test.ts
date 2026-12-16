@@ -52,7 +52,7 @@ describe("360° & Photos is action-triggered", () => {
 describe("quota rules are visible in the source", () => {
   const app = readFileSync("src/App.tsx", "utf8");
   it("home screen code never calls the quota-capped endpoints; the trial pill replaces the red banner; the grid is 1/2/4 columns", () => {
-    expect(app).not.toMatch(/Live hotel search failed/); expect(app).toContain("Curated trial rates · Exact rate confirmed before payment"); expect(app).toContain("grid-cols-1 items-stretch gap-4 px-4 pb-3 pt-3 sm:grid-cols-2 lg:grid-cols-4");
+    expect(app).not.toMatch(/Live hotel search failed/); expect(app).toContain("Curated trial rates · Exact rate confirmed before payment"); expect(app).toContain("grid-cols-2 items-stretch gap-2.5 px-3 pb-3 pt-3 sm:gap-4 sm:px-4 lg:grid-cols-4");
     expect(app).not.toMatch(/api\.street\(|api\.eta\(|api\.order\(/); // those are only used inside click-triggered components
     expect(readFileSync("src/components/StayMedia.tsx", "utf8")).toContain("api.street(");
     expect(readFileSync("src/utils/filmSources.ts", "utf8")).toContain("api.street(");

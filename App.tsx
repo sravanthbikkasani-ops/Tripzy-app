@@ -24,6 +24,7 @@ import { tripToPlan } from "./utils/tripAdapter";
 import { api, ApiError, isPending } from "./services/api";
 import StayMediaButton from "./components/StayMedia";
 import MapCredits from "./components/MapCredits";
+import TrafficOrder from "./components/TrafficOrder";
 import { fmtTime, fmtDur, nextSaturdayIso, liveTransport } from "./utils/liveSearch";
 const PlannerPage = React.lazy(() => import("./pages/PlannerPage"));
 const CheckoutPage = React.lazy(() => import("./pages/CheckoutPage"));
@@ -2040,7 +2041,7 @@ function TripzyInner() {
   const [saving, setSaving] = useState(false);
   const [city, setCity] = useState("Goa"); const [cityIn, setCityIn] = useState("");
   const [stayPool, setStayPool] = useState(HOTEL_IMGS); const [stays, setStays] = useState([]); const [staysBusy, setStaysBusy] = useState(false); const [staysNote, setStaysNote] = useState(null);
-  const [search, setSearch] = useState(""); const [moreOpen, setMoreOpen] = useState({ trending: false, weekend: false }); const [vw, setVw] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1024)); useEffect(() => { const h = () => setVw(window.innerWidth); window.addEventListener("resize", h); return () => window.removeEventListener("resize", h); }, []); const [immersive, setImmersive] = useState(null); const [xrStay, setXrStay] = useState(null);
+  const [search, setSearch] = useState(""); const [moreOpen, setMoreOpen] = useState({ trending: 0, weekend: 0 }); const [vw, setVw] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1024)); useEffect(() => { const h = () => setVw(window.innerWidth); window.addEventListener("resize", h); return () => window.removeEventListener("resize", h); }, []); const [immersive, setImmersive] = useState(null); const [xrStay, setXrStay] = useState(null);
   const [tm, setTm] = useState("Buses"); const [tFrom, setTFrom] = useState("Bengaluru"); const [tTo, setTTo] = useState("Goa");
   const [tDate, setTDate] = useState(() => new Date(Date.now() + 864e5).toISOString().slice(0, 10)); const [tRet, setTRet] = useState(""); const [tPax, setTPax] = useState("2");
   const [tRes, setTRes] = useState([]); const [tBusy, setTBusy] = useState(false); const [tNote, setTNote] = useState(null);
@@ -2719,13 +2720,13 @@ Return ONLY valid JSON matching this exact schema:
           const here = coords || BENGALURU; const originCity = (coords ? (pickup.split(",")[0] || "your location") : "Bengaluru").trim();
           const trending = DEST.map((d) => { const rk = roadKmTo(here, d); return { ...d, rk, fare: realStartingFare(d, rk) }; });
           const weekend = WEEKEND_SPOTS.map((d) => { const rk = roadKmTo(here, d); return { ...d, rk, fare: realStartingFare(d, rk) }; }).filter((d) => d.rk <= 300).sort((a, b) => a.rk - b.rk);
-          const gridCls = "mx-auto grid w-full max-w-6xl grid-cols-1 items-stretch gap-4 px-4 pb-3 pt-3 sm:grid-cols-2 lg:grid-cols-4";
-          /* Rows are always complete at 2 and 4 per row: collapsed = 7 cards + "+ More" (8 cells); expanded = the largest multiple of 4 (or an even count under 4) so no single card sits alone. */
-          const evenFit = (list) => { const n = list.length; return list.slice(0, n >= 4 ? n - (n % 4) : n - (n % 2)); }; const FIRST = 7; const shown = (list, k) => (list.length <= 8 ? evenFit(list) : moreOpen[k] ? evenFit(list) : list.slice(0, FIRST));
-          const MoreBtn = ({ k, total }) => (total > 8 ? <button type="button" onClick={() => setMoreOpen((m) => ({ ...m, [k]: !m[k] }))} aria-expanded={!!moreOpen[k]} aria-label={moreOpen[k] ? "Show fewer" : `Show ${total - FIRST} more`} data-testid={`more-${k}`} className={`inline-flex items-center justify-center gap-1 self-center rounded-full border border-blue-700 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 shadow-sm ${moreOpen[k] ? "col-span-full justify-self-center" : "justify-self-center"}`}>{moreOpen[k] ? "Show less" : "+ More"}</button> : null);
+          const gridCls = "mx-auto grid w-full max-w-6xl grid-cols-2 items-stretch gap-2.5 px-3 pb-3 pt-3 sm:gap-4 sm:px-4 lg:grid-cols-4";
+          /* 4 cards per section by default (2 rows of 2 on mobile, 1 row of 4 on laptop). "+ More" reveals 4 more at a time, and the list is floored to a multiple of 4, so neither layout ever ends on an orphan card. */
+          const STEP = 4; const floor4 = (n) => (n >= STEP ? n - (n % STEP) : n - (n % 2)); const shown = (list, k) => list.slice(0, Math.min(STEP * (1 + (moreOpen[k] || 0)), floor4(list.length)));
+          const MoreBtn = ({ k, total }) => { const all = floor4(total), vis = Math.min(STEP * (1 + (moreOpen[k] || 0)), all); if (all <= STEP) return null; const done = vis >= all; return (<button type="button" onClick={() => setMoreOpen((m) => ({ ...m, [k]: done ? 0 : (m[k] || 0) + 1 }))} aria-expanded={!done || vis > STEP} aria-label={done ? "Show fewer" : `Show ${Math.min(STEP, all - vis)} more`} data-testid={`more-${k}`} className="col-span-full inline-flex items-center justify-center gap-1 justify-self-center rounded-full border border-blue-700 bg-blue-50 px-4 py-2 text-xs font-semibold text-blue-800 shadow-sm">{done ? "Show less" : "+ More"}</button>); };
           const pv360 = (d, e) => { e?.stopPropagation?.(); setImmersive({ title: d.name, photos: [] }); };
           const cardShell = (d, onOpen, children) => (<div key={d.name} role="button" tabIndex={0} data-dest-card={d.name} onClick={onOpen} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen())} className={cardCls(d.name, d.kind)}>{children}</div>);
-          const cardCls = (n, kind) => `relative block h-72 w-full cursor-pointer overflow-hidden rounded-2xl bg-gradient-to-br text-left md:h-80 ${DEST_BG[n] || WEEKEND_BG[kind] || "from-sky-400 to-blue-900"}`;
+          const cardCls = (n, kind) => `relative block h-48 w-full cursor-pointer overflow-hidden rounded-2xl bg-gradient-to-br text-left sm:h-64 ${DEST_BG[n] || WEEKEND_BG[kind] || "from-sky-400 to-blue-900"}`;
           return (<>
             <div className="mx-auto w-full max-w-6xl px-4 pt-6"><h2 className="text-xl font-extrabold text-slate-900">Trending Destinations</h2><p className="text-sm text-slate-500">Your next great Indian escape. Fares are estimates from {originCity}.</p></div>
             <div className={gridCls}>
@@ -2733,13 +2734,13 @@ Return ONLY valid JSON matching this exact schema:
                 cardShell(d, () => openStays(d.name), <>
                   <DestPhoto name={d.name} titles={wikiTitlesOf(d.name)} kind={d.kind} />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-transparent" />
-                  <span className="absolute left-3 top-3 rounded-full bg-white/20 px-3 py-1 text-[10px] font-extrabold tracking-wide text-white ring-1 ring-white/50 backdrop-blur">{d.nights} NIGHTS</span>
-                  <div className="absolute inset-x-3 bottom-3 text-white">
-                    <div className="text-lg font-black leading-tight tracking-tight md:text-2xl">{d.name.toUpperCase()}</div>
-                    <div className="text-xs font-semibold text-white md:text-sm">{d.tagline}</div>
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5"><span className="inline-block rounded-full bg-white/20 px-2.5 py-1 text-[11px] font-bold ring-1 ring-white/40 backdrop-blur">{d.fare.label}</span>
-                      {fitsDest(d.fare.label, budget) && <span className="inline-block rounded-full bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-white">Fits budget</span>}</div>
-                    <span className="mt-2 flex w-full items-center justify-center gap-1 rounded-xl bg-white py-1.5 text-xs font-extrabold text-blue-800 md:py-2 md:text-sm">Explore stays <ChevronRight size={16} /></span>
+                  <span className="absolute left-2 top-2 rounded-full bg-white/20 px-2 py-0.5 text-[9px] font-extrabold tracking-wide text-white ring-1 ring-white/50 backdrop-blur sm:left-3 sm:top-3 sm:px-3 sm:py-1 sm:text-[10px]">{d.nights} NIGHTS</span>
+                  <div className="absolute inset-x-2 bottom-2 text-white sm:inset-x-3 sm:bottom-3">
+                    <div className="line-clamp-2 break-words text-base font-black leading-tight tracking-tight sm:text-xl">{d.name.toUpperCase()}</div>
+                    <div className="line-clamp-1 text-[11px] font-semibold leading-tight text-white sm:text-sm">{d.tagline}</div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1 sm:mt-2 sm:gap-1.5"><span className="inline-block rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-bold ring-1 ring-white/40 backdrop-blur sm:px-2.5 sm:py-1 sm:text-xs">{d.fare.label}</span>
+                      {fitsDest(d.fare.label, budget) && <span className="inline-block rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-bold text-white sm:px-2.5 sm:py-1 sm:text-xs">Fits budget</span>}</div>
+                    <span className="mt-1.5 flex w-full items-center justify-center gap-1 rounded-xl bg-white py-1.5 text-xs font-extrabold text-blue-800 sm:mt-2 sm:text-sm">Explore stays <ChevronRight size={14} /></span>
                   </div></>)))}
               <MoreBtn k="trending" total={trending.length} />
             </div>
@@ -2753,14 +2754,14 @@ Return ONLY valid JSON matching this exact schema:
                 cardShell(d, () => { setDest(d.name); go("plan"); }, <>
                   <DestPhoto name={d.name} titles={wikiTitlesOf(d.name)} kind={d.kind} />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-transparent" />
-                  <span className="absolute left-3 top-3 rounded-full bg-white/20 px-3 py-1 text-[10px] font-extrabold tracking-wide text-white ring-1 ring-white/50 backdrop-blur">{d.nights} {d.nights > 1 ? "NIGHTS" : "NIGHT"}</span>
-                  <span className="absolute right-3 top-3 rounded-full bg-black/55 px-2.5 py-1 text-[10px] font-extrabold text-white backdrop-blur">{d.rk} km · ~{Math.max(1, Math.round(d.rk / (d.ghat ? 40 : 50)))}h</span>
-                  <div className="absolute inset-x-3 bottom-3 text-white">
-                    <div className="text-lg font-black leading-tight tracking-tight md:text-2xl">{d.name.toUpperCase()}</div>
-                    <div className="text-xs font-semibold text-white md:text-sm">{d.tagline}</div>
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5"><span className="inline-block rounded-full bg-white/20 px-2.5 py-1 text-[11px] font-bold ring-1 ring-white/40 backdrop-blur">{d.fare.label}</span>
-                      {fitsDest(d.fare.label, budget) && <span className="inline-block rounded-full bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-white">Fits budget</span>}</div>
-                    <span className="mt-2 flex w-full items-center justify-center gap-1 rounded-xl bg-white py-1.5 text-xs font-extrabold text-blue-800 md:py-2 md:text-sm">Plan this trip <ChevronRight size={16} /></span>
+                  <span className="absolute left-2 top-2 rounded-full bg-white/20 px-2 py-0.5 text-[9px] font-extrabold tracking-wide text-white ring-1 ring-white/50 backdrop-blur sm:left-3 sm:top-3 sm:px-3 sm:py-1 sm:text-[10px]">{d.nights} {d.nights > 1 ? "NIGHTS" : "NIGHT"}</span>
+                  <span className="absolute right-2 top-2 rounded-full bg-black/55 px-1.5 py-0.5 text-[9px] font-extrabold text-white backdrop-blur sm:right-3 sm:top-3 sm:px-2.5 sm:py-1 sm:text-[10px]">{d.rk} km · ~{Math.max(1, Math.round(d.rk / (d.ghat ? 40 : 50)))}h</span>
+                  <div className="absolute inset-x-2 bottom-2 text-white sm:inset-x-3 sm:bottom-3">
+                    <div className="line-clamp-2 break-words text-base font-black leading-tight tracking-tight sm:text-xl">{d.name.toUpperCase()}</div>
+                    <div className="line-clamp-1 text-[11px] font-semibold leading-tight text-white sm:text-sm">{d.tagline}</div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1 sm:mt-2 sm:gap-1.5"><span className="inline-block rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-bold ring-1 ring-white/40 backdrop-blur sm:px-2.5 sm:py-1 sm:text-xs">{d.fare.label}</span>
+                      {fitsDest(d.fare.label, budget) && <span className="inline-block rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-bold text-white sm:px-2.5 sm:py-1 sm:text-xs">Fits budget</span>}</div>
+                    <span className="mt-1.5 flex w-full items-center justify-center gap-1 rounded-xl bg-white py-1.5 text-xs font-extrabold text-blue-800 sm:mt-2 sm:text-sm">Plan this trip <ChevronRight size={14} /></span>
                   </div></>)))}
               <MoreBtn k="weekend" total={weekend.length} />
             </div>
@@ -3152,6 +3153,7 @@ Return ONLY valid JSON matching this exact schema:
             {!trip.noStay && T.days.length > 0 && (
               <div className="mt-3">
                 <p className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-slate-500 tzd-text-slate-400"><GripVertical size={14} className="shrink-0" />Drag any card (mouse, or press and hold on touch) to reorder stops or move them to another day. Order, timings, transit legs and your budget update automatically.</p>
+                <TrafficOrder days={T.days} city={dest.split(",")[0]} stayName={curStay?.name} onChange={commitDays} />
                 <DayBoard days={T.days} labels={T.days.map((d, di) => `Day ${di + 1} · ${dlabel(new Date(ci.getTime() + di * 864e5))} · ${d.title}`)} onChange={commitDays} showZones={byHood}
                   onSwap={(s, di) => askAgent(`Swap "${s.name}" on day ${di + 1} for a similar alternative nearby that fits my budget.`)} />
               </div>)}
