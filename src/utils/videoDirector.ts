@@ -5,6 +5,7 @@
  * unavailable the same structure is produced offline from the trip data, so the film always has a voice-over text.
  * Two cuts: "teaser" = exactly 15 s, "full" = 120 s or longer. Rendering is in filmRenderer.ts, sound in audioMixer.ts, export in filmExport.ts.
  */
+import { isFoodStop } from "./stopMedia";
 import type { TripPlan } from "../shared/types/tripPlan";
 
 export type SceneType = "title" | "route-3d" | "panorama-360" | "sightseeing" | "ar-3d";
@@ -14,7 +15,7 @@ export const TEASER_SECONDS = 15; export const FULL_MIN_SECONDS = 120;
 
 export interface DirLeg { mode: string; label: string; detail?: string }
 export interface DirPoint { label: string; mode?: string; lat?: number; lng?: number; query?: string; arrive?: string }
-export interface DirStop { id: string; name: string; note?: string; minutes?: number; day?: number; time?: string; photoUrl?: string; videoClipUrl?: string }
+export interface DirStop { /** the stop's own picture, resolved for this exact landmark / dish (see stopMedia.ts) */ id: string; name: string; note?: string; minutes?: number; day?: number; time?: string; photoUrl?: string; videoClipUrl?: string }
 export interface DirectorInput {
   title: string; origin: string; destination: string; dates?: string; travellers?: number;
   legs: DirLeg[]; stops: DirStop[]; points: DirPoint[];
@@ -22,7 +23,10 @@ export interface DirectorInput {
   assets: { panoramas: string[]; photos: string[]; glb?: string; usdz?: string; hotelPhotos?: string[]; /** Geoapify route map (same-origin picture, cached on the server) */ routeMap?: string; /** nearest real street-level photo (Mapillary, same-origin copy) */ streetPhoto?: string };
 }
 /** One travel segment drawn as an animated map trace. km / mins are only set when both ends have coordinates (great-circle distance, typical speed for the mode), and are shown with "≈". */
-export interface RouteLeg { mode: string; from: string; to: string; km?: number; mins?: number }
+export interface RouteLeg { mode: string; from: string; to: string; km?: number; mins?: number; /** open on the turning globe (long intercity legs only, at most MAX_GLOBES per film); otherwise the leg is a flat street / route map */ globe?: boolean }
+/** The globe is a once-or-twice moment: only long-distance intercity journeys, never a local hop or a stop. */
+export const MAX_GLOBES = 2; export const GLOBE_MIN_KM = 150;
+export const wantsGlobe = (kind: string, km?: number) => kind === "flight" ? (km == null || km >= GLOBE_MIN_KM) : (kind === "train" || kind === "bus") && km != null && km >= GLOBE_MIN_KM;
 export const haversineKm = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => { const r = Math.PI / 180; const h = Math.sin(((b.lat - a.lat) * r) / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(((b.lng - a.lng) * r) / 2) ** 2; return 2 * 6371 * Math.asin(Math.sqrt(h)); };
 export const legKind = (t: string): "train" | "flight" | "bus" | "cab" | "walk" | "stay" | "home" => (/flight|air|plane/i.test(t) ? "flight" : /train|rail|station|junction|express/i.test(t) ? "train" : /bus/i.test(t) ? "bus" : /walk/i.test(t) ? "walk" : /hotel|stay|resort/i.test(t) ? "stay" : /home|pickup/i.test(t) ? "home" : "cab");
 export const roadFactor = (k: string) => (k === "flight" ? 1.05 : k === "train" ? 1.25 : 1.3);
@@ -32,7 +36,7 @@ export interface Caption { kicker: string; title: string; line: string }
 export interface Scene {
   id: string; type: SceneType; start: number; duration: number; narration: string; caption: Caption;
   /** image URLs for this scene (panorama = 2:1 equirectangular); videoClipUrl, when present, replaces the Ken Burns on a sightseeing scene */
-  media: { image?: string; images?: string[]; videoClipUrl?: string; glb?: string; points?: DirPoint[]; yaw0?: number; leg?: RouteLeg; sample?: boolean; /** a real picture of this place (route map, street-level, hotel): never replaced by unrelated stock if it fails to load */ real?: boolean };
+  media: { image?: string; images?: string[]; videoClipUrl?: string; glb?: string; points?: DirPoint[]; yaw0?: number; leg?: RouteLeg; sample?: boolean; /** a real picture of this place (route map, street-level, hotel): never replaced by unrelated stock if it fails to load */ real?: boolean; /** no matching photo for this stop: the renderer draws a clean branded card instead of any other picture */ card?: boolean };
 }
 export interface Script { opening: string; closing: string; stops: Record<string, string>; legs: string; pano?: string; ar?: string; stay?: string; highlights?: string[]; source: "ai" | "offline" }
 export interface Timeline { mode: CutMode; total: number; scenes: Scene[]; script: Script; title: string }
@@ -121,7 +125,11 @@ const FALLBACK_PHOTO = "https://images.unsplash.com/photo-1469474968028-56623f02
 /** Pure sequencing: same input, script and mode always give the same timeline. */
 export function sequenceScenes(t: DirectorInput, script: Script, mode: CutMode): Timeline {
   const dn = t.destination.split(",")[0]; const photos = t.assets.photos.length ? t.assets.photos : [FALLBACK_PHOTO]; const realPans = t.assets.panoramas.length > 0; const pans = realPans ? t.assets.panoramas : FALLBACK_PANORAMAS;
-  const stopPhoto = (s: DirStop, i: number) => s.photoUrl || pick(photos, i + 1)!;
+  /* A stop only ever shows ITS OWN picture (the Wikipedia/Commons photo resolved for this exact landmark or dish). Dine stops without one get a food-category photo; every other stop gets a branded card. Never a pool photo, so a Taj Mahal frame cannot land on a café. */
+  const FOOD_CATEGORY = ["photo-1504674900247-0877df9cc836", "photo-1555939594-58d7cb561ad1", "photo-1414235077428-338989a2e8c0", "photo-1565299624946-b28f40a0ae38"].map((id) => `https://images.unsplash.com/${id}?auto=format&fit=crop&w=1600&q=80`);
+  const stopMedia = (s: DirStop, i: number): { image?: string; real?: boolean; card?: boolean } => s.photoUrl ? { image: s.photoUrl, real: true } : isFoodStop(`${s.name} ${s.note || ""}`) ? { image: FOOD_CATEGORY[i % FOOD_CATEGORY.length] } : { card: true };
+  const stopPhoto = (s: DirStop, i: number) => stopMedia(s, i).image;
+  let globes = 0;
   type Draft = Omit<Scene, "start" | "id">; const d: Draft[] = [];
   const cap = (kicker: string, title: string, line: string): Caption => ({ kicker, title, line });
   const teaser = mode === "teaser";
@@ -129,20 +137,20 @@ export function sequenceScenes(t: DirectorInput, script: Script, mode: CutMode):
 
   d.push({ type: "title", duration: teaser ? 2.5 : 7, narration: script.opening, caption: cap("TRIPZY TRAILER", t.title, `${t.origin.split(",")[0]} → ${dn}`), media: { image: photos[0], images: photos.slice(0, 3) } });
   if (t.assets.routeMap) d.push({ type: "sightseeing", duration: teaser ? 2.5 : 8, narration: script.legs, caption: cap("THE ROUTE", `${t.origin.split(",")[0]} → ${dn}`, "Map © OpenStreetMap contributors · Powered by Geoapify"), media: { image: t.assets.routeMap, real: true } });
-  d.push({ type: "route-3d", duration: teaser ? 3 : 16, narration: script.legs, caption: cap("DOOR TO DOOR", t.points.map((p) => p.label.split(",")[0]).slice(0, 4).join(" → ") || `${t.origin} → ${dn}`, t.legs.map((l) => l.mode).slice(0, 3).join(" · ") || "Home, station, stay"), media: { points: t.points, image: photos[1 % photos.length] } });
+  d.push({ type: "route-3d", duration: teaser ? 3 : 16, narration: script.legs, caption: cap("DOOR TO DOOR", t.points.map((p) => p.label.split(",")[0]).slice(0, 4).join(" → ") || `${t.origin} → ${dn}`, t.legs.map((l) => l.mode).slice(0, 3).join(" · ") || "Home, station, stay"), media: { points: t.points } });
   /* The film never fakes a 360°: a real street-level photo of the place (Mapillary) is shown as an ordinary, unwarped picture. With none, the scene is simply left out. */
   if (t.assets.streetPhoto) d.push({ type: "sightseeing", duration: teaser ? 3 : 9, narration: script.pano || `And here is what the streets of ${dn} actually look like.`, caption: cap("STREET LEVEL", dn, "Real street-level imagery via Mapillary"), media: { image: t.assets.streetPhoto, real: true } });
   // one animated map trace per travel segment (full tour): Home → Boarding Station → Destination Station → Hotel
   const legScene = (a: DirPoint, b: DirPoint, i: number, narr?: string): Draft => { const kind = legKind(`${b.mode || ""} ${b.label}`); const ok = a.lat != null && a.lng != null && b.lat != null && b.lng != null; const km = ok ? Math.round(haversineKm({ lat: a.lat!, lng: a.lng! }, { lat: b.lat!, lng: b.lng! }) * roadFactor(kind) * 10) / 10 : undefined; const mins = km != null ? km / speedKmh(kind) * 60 + (kind === "flight" ? 90 : 0) : undefined; const A1 = a.label.split("·").pop()!.trim().split(",")[0], B1 = b.label.split("·").pop()!.trim().split(",")[0];
-    return { type: "route-3d", duration: 8, narration: LEG_LINE[kind] || LEG_LINE.cab, caption: cap(`TRAVEL · LEG ${i + 1}`, `${A1} → ${B1}`, km != null ? `≈ ${Math.round(km)} km · ≈ ${fmtDur(mins!)} by ${kind === "cab" ? "cab" : kind}` : `By ${kind === "cab" ? "cab" : kind}`), media: { points: [a, b], image: photos[(i + 1) % photos.length], leg: { mode: kind, from: A1, to: B1, km, mins } } }; };
+    return { type: "route-3d", duration: 8, narration: LEG_LINE[kind] || LEG_LINE.cab, caption: cap(`TRAVEL · LEG ${i + 1}`, `${A1} → ${B1}`, km != null ? `≈ ${Math.round(km)} km · ≈ ${fmtDur(mins!)} by ${kind === "cab" ? "cab" : kind}` : `By ${kind === "cab" ? "cab" : kind}`), media: { points: [a, b], leg: { mode: kind, from: A1, to: B1, km, mins, ...(globes < MAX_GLOBES && wantsGlobe(kind, km) ? (globes++, { globe: true }) : {}) } } }; };
   if (!teaser) { const pp = t.points.length >= 2 ? t.points : [{ label: t.origin }, { label: t.destination }]; for (let i = 0; i < Math.min(4, pp.length - 1); i++) d.push(legScene(pp[i], pp[i + 1], i, undefined)); }
-  const stopScene = (s: DirStop, i: number, dur: number): Draft => ({ type: "sightseeing", duration: dur, narration: script.stops[s.id] || `${s.name}.`, caption: cap(`${s.day ? `DAY ${s.day}` : "SIGHTSEEING"}${s.time ? ` · ${s.time}` : ""}`, s.name, s.note || (s.minutes ? `${s.minutes} min` : "")), media: { image: stopPhoto(s, i), videoClipUrl: s.videoClipUrl } });
+  const stopScene = (s: DirStop, i: number, dur: number): Draft => ({ type: "sightseeing", duration: dur, narration: script.stops[s.id] || `${s.name}.`, caption: cap(`${s.day ? `DAY ${s.day}` : "SIGHTSEEING"}${s.time ? ` · ${s.time}` : ""}`, s.name, s.note || (s.minutes ? `${s.minutes} min` : "")), media: { ...stopMedia(s, i), videoClipUrl: s.videoClipUrl } });
   if (teaser) { if (first) d.push(stopScene(first, 0, 3)); else d.push({ type: "sightseeing", duration: 3, narration: `Sights worth the journey.`, caption: cap("SIGHTSEEING", dn, ""), media: { image: photos[0] } }); }
   else {
-    t.stops.slice(0, 10).forEach((s, i) => { if (i > 0 && i <= 3) d.push({ type: "route-3d", duration: 6, narration: cleanNarration(`Then a quick hop over to ${s.name.split(",")[0]}, and the next little adventure begins!`, "Then a quick hop, and the next adventure begins!"), caption: cap("TRANSFER", `${t.stops[i - 1].name.split(",")[0]} → ${s.name.split(",")[0]}`, "Local cab or auto between stops"), media: { points: [{ label: t.stops[i - 1].name }, { label: s.name }], image: stopPhoto(s, i), leg: { mode: "cab", from: t.stops[i - 1].name.split(",")[0], to: s.name.split(",")[0] } } }); d.push(stopScene(s, i, 9)); if (i === 2 && realPans && pans.length > 1) d.push({ type: "panorama-360", duration: 12, narration: `And a second 360 degree view of ${dn}, from a different vantage point.`, caption: cap("360° VR VIEW", dn, "Another vantage point"), media: { image: pans[1], yaw0: 120 } }); });
+    t.stops.slice(0, 10).forEach((s, i) => { if (i > 0 && i <= 3) d.push({ type: "route-3d", duration: 6, narration: cleanNarration(`Then a quick hop over to ${s.name.split(",")[0]}, and the next little adventure begins!`, "Then a quick hop, and the next adventure begins!"), caption: cap("TRANSFER", `${t.stops[i - 1].name.split(",")[0]} → ${s.name.split(",")[0]}`, "Local cab or auto between stops"), media: { points: [{ label: t.stops[i - 1].name }, { label: s.name }], leg: { mode: "cab", from: t.stops[i - 1].name.split(",")[0], to: s.name.split(",")[0] } } }); d.push(stopScene(s, i, 9)); if (i === 2 && realPans && pans.length > 1) d.push({ type: "panorama-360", duration: 12, narration: `And a second 360 degree view of ${dn}, from a different vantage point.`, caption: cap("360° VR VIEW", dn, "Another vantage point"), media: { image: pans[1], yaw0: 120 } }); });
     if (t.hotel) d.push({ type: "sightseeing", duration: 9, narration: script.stay || "And when the day winds down, a cosy place to rest and recharge!", caption: cap("YOUR STAY", t.hotel.name, t.hotel.area || ""), media: { image: pick(t.hotel.photos?.length ? t.hotel.photos : t.assets.hotelPhotos || [], 0) || photos[3 % photos.length], real: !!(t.hotel.photos?.length || t.assets.hotelPhotos?.length) } });
   }
-  d.push({ type: "ar-3d", duration: teaser ? 3 : 10, narration: script.ar || "And you can even bring it home in three dimensions!", caption: cap("3D · AR", `${dn} in 3D`, "Open on a phone to place it in your space"), media: { glb: t.assets.glb, image: (mid ? stopPhoto(mid, 3) : photos[0]) } });
+  d.push({ type: "ar-3d", duration: teaser ? 3 : 10, narration: script.ar || "And you can even bring it home in three dimensions!", caption: cap("3D · AR", `${dn} in 3D`, "Open on a phone to place it in your space"), media: { glb: t.assets.glb, image: photos[0] } });
   d.push({ type: "title", duration: teaser ? 1.5 : 8, narration: script.closing, caption: cap("SEE YOU THERE", "Your trip is ready", "Confirm below and Tripzy takes care of the rest"), media: { image: photos[0], images: photos.slice(0, 3) } });
 
   // keep every spoken line inside its scene

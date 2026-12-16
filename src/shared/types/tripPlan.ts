@@ -285,7 +285,7 @@ export interface PartnerSubmissionMeta {
 export interface PartnerSubmissionResponse { submission_id: string; status: "received" | "in_review" }
 
 /** POST /api/plan with task:"generate" — server-side Gemini proxy for the in-app planner, agent chips, stays and transport suggestions. */
-export type GeneratePurpose = "planner" | "agent" | "stays" | "transport";
+export type GeneratePurpose = "planner" | "agent" | "stays" | "transport" | "briefing";
 export interface GenerateContent { role: "user" | "model"; parts: { text: string }[] }
 export interface GenerateRequest { task: "generate"; purpose: GeneratePurpose; contents: GenerateContent[]; json?: boolean }
 export interface GenerateResponse { text: string; model: string }

@@ -1,6 +1,8 @@
 import { api, proxiedImage, staticMapUrl } from "../services/api";
 import { probeImage } from "./filmRenderer";
 import type { DirectorInput } from "./videoDirector";
+import { resolveStopPhoto, type StopKind } from "./stopMedia";
+import { isFoodStop } from "./stopMedia";
 
 /**
  * The two map-based picture sources of the trip video (the third, real destination and hotel photos, comes with the plan).
@@ -14,6 +16,10 @@ const once = (key: string, run: () => Promise<string | undefined>) => { const hi
 export const clearFilmSources = () => memo.clear();
 const has = (p: { lat?: number; lng?: number }): p is { lat: number; lng: number } => Number.isFinite(p.lat) && Number.isFinite(p.lng);
 
+/** Each stop's OWN picture (Wikipedia / Commons, cached in the browser). Stops with none are left out, so the film shows a category photo or a branded card for them. */
+export async function gatherStopPhotos(t: DirectorInput): Promise<Record<string, string>> {
+  const out: Record<string, string> = {}; await Promise.all(t.stops.slice(0, 10).map(async (s) => { const kind: StopKind = isFoodStop(`${s.name} ${s.note || ""}`) ? "food" : "sight"; const u = s.photoUrl || (await resolveStopPhoto(s.name, s.note || "", kind).catch(() => null)); if (u) out[s.id] = u; })); return out;
+}
 export async function gatherFilmSources(t: DirectorInput): Promise<{ routeMap?: string; streetPhoto?: string }> {
   const pts = t.points.filter(has) as { lat: number; lng: number; mode?: string }[]; const a = pts[0], b = [...pts].reverse().find((p) => p.mode === "stay") ?? pts[pts.length - 1];
   if (!a || !b) return {};

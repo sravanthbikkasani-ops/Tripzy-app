@@ -9,6 +9,9 @@ import { TtlCache, hashKey } from "./cache.js";
 export const GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen"];
 /** Tight per-attempt timeout so a stalled model fails fast. 5 x 5.5 s plus pauses stays under TOTAL_MS, which stays under the browser's 25 s limit. */
 export const PER_MODEL_MS = 5_500, TOTAL_MS = 23_000, MAX_OUTPUT_TOKENS = 2_200;
+/** The AI concierge briefing must finish inside Vercel's 10 s function limit: the two fastest models only, 900 tokens, and one hard 8.5 s deadline for the whole call. */
+export const FAST = { totalMs: 8_500, maxTokens: 900, models: 2 } as const;
+export interface GeminiOpts { json?: boolean; schema?: object; system?: string; fast?: boolean }
 
 export interface GeminiContent { role: "user" | "model"; parts: { text: string }[] }
 
@@ -28,22 +31,23 @@ export function formatGeminiError(e: unknown, st?: number): HttpError {
  */
 export const geminiCache = new TtlCache<{ text: string; model: string }>(5 * 60_000, 60);
 /** Cached (5 min) and de-duplicated: the same prompt asked twice, or at once, costs one Gemini call. */
-export function geminiGenerate(contents: GeminiContent[], opts: { json?: boolean; schema?: object; system?: string } = {}): Promise<{ text: string; model: string }> {
+export function geminiGenerate(contents: GeminiContent[], opts: GeminiOpts = {}): Promise<{ text: string; model: string }> {
   return geminiCache.get(hashKey({ contents, opts }), () => geminiCall(contents, opts));
 }
-async function geminiCall(contents: GeminiContent[], opts: { json?: boolean; schema?: object; system?: string } = {}): Promise<{ text: string; model: string }> {
+async function geminiCall(contents: GeminiContent[], opts: GeminiOpts = {}): Promise<{ text: string; model: string }> {
   const [key] = requireEnv("Gemini planner", "GEMINI_API_KEY");
   const t0 = Date.now(); let last: unknown; const tried: string[] = [];
-  for (const model of GEMINI_MODELS) {
-    const left = TOTAL_MS - (Date.now() - t0); if (left < 1500) break; // not enough time for a useful attempt: answer now so the browser still gets a clean error
+  const total = opts.fast ? FAST.totalMs : TOTAL_MS; const maxTokens = opts.fast ? FAST.maxTokens : MAX_OUTPUT_TOKENS;
+  for (const model of opts.fast ? GEMINI_MODELS.slice(0, FAST.models) : GEMINI_MODELS) {
+    const left = total - (Date.now() - t0); if (left < 1500) break; // not enough time for a useful attempt: answer now so the browser still gets a clean error
     try {
       const d = await upstream("Gemini", `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key },
         body: JSON.stringify({
           ...(opts.system ? { systemInstruction: { parts: [{ text: opts.system }] } } : {}), contents,
-          generationConfig: { ...(opts.json || opts.schema ? { responseMimeType: "application/json" } : {}), ...(opts.schema ? { responseSchema: opts.schema } : {}), temperature: 0.4, maxOutputTokens: MAX_OUTPUT_TOKENS },
+          generationConfig: { ...(opts.json || opts.schema ? { responseMimeType: "application/json" } : {}), ...(opts.schema ? { responseSchema: opts.schema } : {}), temperature: 0.4, maxOutputTokens: maxTokens },
         }),
-      }, Math.min(PER_MODEL_MS, left));
+      }, Math.min(opts.fast ? left : PER_MODEL_MS, left)); // fast: the first model may use the whole 8.5 s deadline (an AbortController inside upstream() cuts the fetch there)
       const text = (d?.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? "").join("");
       if (!text) { last = new HttpError(502, "Gemini returned an empty answer."); tried.push(`${model}:empty`); continue; }
       console.info(`[tripzy] Gemini answered with ${model} in ${Date.now() - t0} ms${tried.length ? ` (skipped ${tried.join(", ")})` : ""}`);

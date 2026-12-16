@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { resolveStopPhoto } from "./utils/stopMedia";
 import DisruptionScreen from "./components/DisruptionScreen";
 import { UrgentQueue, DisruptionPanel, SchedulePanel, DueSoon, QueueTimes } from "./components/AdminDisruption";
 import { subscribeRealtime } from "./utils/realtime";
@@ -1704,15 +1705,15 @@ function wikiStopThumb(name) {
 /** Which picture theme matches this stop's own wording (beach, temple/fort, hills, backwater, café/food, city) so even the fallback photo is about the same kind of place. */
 const stopTheme = (text) => { const t = String(text || "").toLowerCase(); return /beach|shore|coast|sea\b|surf|bay\b/.test(t) ? "beach" : /lake|backwater|boat|river|dam\b|canal|houseboat|cruise/.test(t) ? "backwater" : /hill|trek|peak|view ?point|ghat|falls|waterfall|forest|garden|park|valley|sunrise|sunset|cave|sanctuary|safari/.test(t) ? "hills" : /temple|fort|palace|ruin|museum|church|mosque|monument|tomb|heritage|gate|stupa|cathedral|basilica/.test(t) ? "ruins" : /cafe|café|restaurant|lunch|dinner|breakfast|biryani|thali|street food|dhaba|bakery|food|snack|eatery|brunch|coffee/.test(t) ? "food" : "city"; };
 const THEME_POOL = { ...KIND_FALLBACK, food: STOP_POOL.food, city: ["photo-1477959858617-67f85cf4f1df", "photo-1514565131-fce0801e5785", "photo-1449824913935-59a10b8d2000", "photo-1480714378408-67cf0d13bc1b"] };
-function StopThumb({ name, kind = "sight", ic, size = 64 }) {
+function StopThumb({ name, kind = "sight", ic, size = 64, note = "" }) {
   const [src, setSrc] = useState(""); const [failed, setFailed] = useState(false);
   useEffect(() => {
     let dead = false; setFailed(false); setSrc("");
     if (kind === "transit") return undefined;
     const pool = (kind === "stay" ? HOTEL_IMGS : (THEME_POOL[stopTheme(`${name} ${ic || ""}`)] || STOP_POOL.sight)).map(U); const fallback = pool[strHash(name) % pool.length];
     if (kind === "stay") { setSrc(fallback); return undefined; }
-    setSrc(fallback); // themed photo first (instant), replaced by the place's own Wikipedia / Commons picture when there is one
-    wikiStopThumb(name).then((u) => { if (!dead && u) setSrc(u); });
+    setSrc(fallback); // category photo first (instant); then the landmark's own picture, or for a dine stop the dish itself (never the restaurant name)
+    resolveStopPhoto(name, note, kind).then((u) => { if (!dead && u) setSrc(u); });
     return () => { dead = true; };
   }, [name, kind]);
   return (
@@ -1738,7 +1739,7 @@ function StopView({ s, handle, overlay, onSwap, onRemove, editing, setEditing, f
     <div data-stop-id={s.id} className={`${itemCard} !p-3.5 sm:!p-4 ${acc} ${overlay ? "!shadow-2xl scale-[1.02] ring-2 ring-blue-500/60" : ""}`}>
       <div className="flex items-start gap-3">
         {n != null && <div className="flex flex-col items-center self-stretch"><span data-testid="stop-node" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-[11px] font-extrabold text-white ring-4 ring-blue-50">{n}</span>{!last && <span className="mt-1 w-px flex-1 bg-slate-200" />}</div>}
-        <span className="shrink-0 max-sm:hidden"><StopThumb name={s.name} kind={kd} size={72} /></span><span className="shrink-0 sm:hidden"><StopThumb name={s.name} kind={kd} size={80} /></span>
+        <span className="shrink-0 max-sm:hidden"><StopThumb name={s.name} note={s.note} kind={kd} size={72} /></span><span className="shrink-0 sm:hidden"><StopThumb name={s.name} note={s.note} kind={kd} size={80} /></span>
         <div className="min-w-0 flex-1">
           <div className={`text-[10px] font-extrabold uppercase tracking-[.14em] ${kc}`}>{kl} · {s.mins} min</div>
           <div className="font-extrabold leading-snug text-slate-900">{s.name}</div>
@@ -1900,6 +1901,7 @@ function baseBriefing({ dest, start, end, nights, modes, stops }) {
 }
 const parseBriefJson = (t) => { const j = JSON.parse(String(t).replace(/```json|```/g, "").trim()); return j && typeof j === "object" ? j : {}; };
 const dedupeBy = (l, f) => { const seen = new Set(); return l.filter((x) => { const k = f(x).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }); };
+const BRIEF_FALLBACK_NOTE = "Quick-readiness checklist loaded for your route and transport mode. Tap Retry AI anytime for custom tips.";
 function ReadinessBriefing({ id, dest, start, end, nights, pax, modes, stops, notes }) {
   const sig = `${dest}|${start instanceof Date ? isoDay(start) : start}|${end instanceof Date ? isoDay(end) : end}|${(modes || []).join(",")}|${pax}`; const key = `tzbrief_${id}`;
   const [data, setData] = useState(() => { const c = lsGet(key, null); return c && c.sig === sig ? c.data : null; }); const [busy, setBusy] = useState(false); const [err, setErr] = useState(""); const [ticked, setTicked] = useState(() => lsGet(`${key}_ticks`, {}));
@@ -1907,15 +1909,18 @@ function ReadinessBriefing({ id, dest, start, end, nights, pax, modes, stops, no
   const run = async (force) => {
     if (busy || (data && !force)) return; setBusy(true); setErr("");
     const short = String(dest).split(",")[0]; const fmt = (d) => (d instanceof Date && !isNaN(d) ? isoDay(d) : String(d || ""));
-    const prompt = `You are Tripzy's AI Trip Concierge for India. The trip is FINALIZED. Build a readiness briefing for: destination ${dest}; dates ${fmt(start)} to ${fmt(end)} (${nights || 1} night(s)); ${pax || 1} traveler(s); transport: ${(modes || []).join(", ") || "not specified"}; planned stops: ${(stops || []).map((x) => x.title).join("; ") || "not specified"}. Use the real season and weather for that month in that place.\nReturn ONLY JSON: {"carry":[{"item":string,"why":string}] (8-12 items tailored to weather and activities),"not_carry":[{"item":string,"why":string}] (5-8 items restricted or unwise for these transport modes and this destination; do not invent legal claims),"safety":[string] (5-8 local rules, scams, health and safety points for ${short}),"timeline":[{"when":string,"title":string,"detail":string}] (departure-to-return: pre-trip, departure with check-in/boarding reminders, arrival, each day, return)}. Do not include phone numbers. Plain text, no markdown.`;
+    const prompt = `Tripzy concierge for India. Trip is FINAL. Destination ${dest}; ${fmt(start)} to ${fmt(end)} (${nights || 1} night(s)); ${pax || 1} traveler(s); transport ${(modes || []).join(", ") || "n/a"}; stops: ${(stops || []).slice(0, 5).map((x) => x.title).join("; ") || "n/a"}. Use the real season for that month.\nReturn ONLY compact JSON, every item ONE short line (max 12 words), no markdown, no phone numbers: {"whatToCarry":[6-8 strings],"whatNotToCarry":[4-5 strings],"safetyRules":[4-5 strings for ${short}],"stepByStep":[5-6 strings like "When: action"],"emergencyContacts":[2-3 local help points for ${short} without numbers]}`;
+    const ask = () => api.brief({ contents: [{ role: "user", parts: [{ text: prompt }] }], json: true });
     try {
-      const raw = await gemini([{ role: "user", parts: [{ text: prompt }] }], { json: true, purpose: "agent" }); const j = parseBriefJson(raw);
-      const pickL = (a, f) => (Array.isArray(a) ? a.map(f).filter(Boolean) : []);
-      const ai = { carry: pickL(j.carry, (x) => (x && x.item ? { item: String(x.item).slice(0, 90), why: String(x.why || "").slice(0, 140) } : null)), notCarry: pickL(j.not_carry, (x) => (x && x.item ? { item: String(x.item).slice(0, 110), why: String(x.why || "").slice(0, 160) } : null)), safety: pickL(j.safety, (x) => (x ? String(x).slice(0, 200) : null)), timeline: pickL(j.timeline, (x) => (x && x.title ? { when: String(x.when || "").slice(0, 40), title: String(x.title).slice(0, 80), detail: String(x.detail || "").slice(0, 220) } : null)) };
+      let r; try { r = await ask(); } catch (e1) { const timeout = !isPending(e1) && !(e1 instanceof ApiError && e1.status >= 400 && e1.status < 500 && e1.status !== 429); if (!timeout) throw e1; await new Promise((ok) => setTimeout(ok, 700)); r = await ask(); /* one automatic background retry; the standard checklist stays on screen meanwhile */ }
+      LAST_AI_MODEL = r.model || LAST_AI_MODEL; const j = parseBriefJson(r.text);
+      const strs = (a, n) => (Array.isArray(a) ? a.map((x) => (typeof x === "string" ? x : x && (x.item || x.title) ? String(x.item || x.title) : "")).map((x) => x.replace(/\s+/g, " ").trim().slice(0, n)).filter(Boolean) : []);
+      const ai = { carry: strs(j.whatToCarry || j.carry, 90).map((item) => ({ item, why: "" })), notCarry: strs(j.whatNotToCarry || j.not_carry, 110).map((item) => ({ item, why: "" })), safety: strs(j.safetyRules || j.safety, 160),
+        timeline: strs(j.stepByStep || j.timeline, 200).map((t) => { const m = /^(.{2,40}?)\s*(?::|—|-)\s+(.+)$/.exec(t); return m ? { when: m[1], title: m[2].slice(0, 80), detail: "" } : { when: "", title: t.slice(0, 80), detail: "" }; }), help: strs(j.emergencyContacts, 120).filter((t) => !/\d{4,}/.test(t)).slice(0, 3) };
       if (!ai.carry.length && !ai.timeline.length) throw new Error("The AI returned an empty briefing.");
-      const merged = { ai: true, carry: dedupeBy([...ai.carry, ...base.carry.map(([item, why]) => ({ item, why }))], (x) => x.item).slice(0, 16), notCarry: dedupeBy([...base.notCarry, ...ai.notCarry], (x) => x.item).slice(0, 14), safety: dedupeBy([...ai.safety, ...base.safety], (x) => x).slice(0, 12), timeline: ai.timeline.length >= 4 ? ai.timeline : base.timeline };
+      const merged = { ai: true, carry: dedupeBy([...ai.carry, ...base.carry.map(([item, why]) => ({ item, why }))], (x) => x.item).slice(0, 16), notCarry: dedupeBy([...base.notCarry, ...ai.notCarry], (x) => x.item).slice(0, 14), safety: dedupeBy([...ai.safety, ...base.safety], (x) => x).slice(0, 12), timeline: ai.timeline.length >= 4 ? ai.timeline : base.timeline, help: ai.help };
       setData(merged); lsSet(key, { sig, data: merged });
-    } catch (e) { setErr(friendlyErr(e)); }
+    } catch (e) { setErr(e && e.status === 501 ? "AI tips need the server's Gemini key. Your standard checklist is ready below." : BRIEF_FALLBACK_NOTE); }
     setBusy(false);
   };
   useEffect(() => { run(false); /* eslint-disable-next-line */ }, [sig]);
@@ -1933,7 +1938,7 @@ function ReadinessBriefing({ id, dest, start, end, nights, pax, modes, stops, no
       <p className="text-xs text-slate-600">Tailored to {String(dest).split(",")[0]}, your dates and {(modes || []).join(" + ") || "your transport"}.</p>
       <p data-testid="brief-source" className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${data?.ai ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900"}`}>{data?.ai ? `Live AI briefing (Gemini${LAST_AI_MODEL ? " · " + LAST_AI_MODEL : ""})` : "Standard checklist · offline fallback, not AI-tailored"}</p>
       {busy && !data && <p className="text-xs font-semibold text-blue-800">Your concierge is preparing the AI briefing… showing the standard one meanwhile.</p>}
-      {err && <p className="rounded-lg bg-amber-100 px-3 py-2 text-xs font-semibold text-amber-900">The AI concierge couldn't tailor this briefing: {err}. Showing the standard briefing for your trip instead.</p>}
+      {err && <p data-testid="brief-note" className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700">{err}</p>}
       <Sec k="carry" title={<>What to carry · {done}/{view.carry.length} packed</>}>
 
       <ul className="space-y-1">{view.carry.map((x) => (<li key={x.item}><label className="flex items-start gap-2 text-sm font-semibold text-slate-900"><input type="checkbox" checked={!!ticked[x.item]} onChange={() => tick(x.item)} className="mt-1 h-4 w-4 shrink-0 accent-blue-700" /><span className={ticked[x.item] ? "line-through opacity-60" : ""}>{x.item}{x.why && <span className="block text-xs font-normal text-slate-600">{x.why}</span>}</span></label></li>))}</ul>
@@ -1958,6 +1963,7 @@ function ReadinessBriefing({ id, dest, start, end, nights, pax, modes, stops, no
       <Sec k="emergency" title={<>Emergency contacts</>}>
 
       <div className="grid grid-cols-2 gap-2">{EMERGENCY.map(([l, n]) => (<a key={l} href={`tel:${n}`} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900"><span className="block text-slate-600">{l}</span><span className="text-base font-extrabold text-blue-800">{n}</span></a>))}
+        {(data?.help || []).length > 0 && <ul data-testid="brief-help" className="col-span-2 list-disc rounded-lg bg-slate-50 py-2 pl-7 pr-3 text-xs text-slate-800">{data.help.map((h) => <li key={h}>{h} <span className="text-slate-500">(confirm on arrival)</span></li>)}</ul>}
         <a href={`https://wa.me/${CONCIERGE_WHATSAPP}`} target="_blank" rel="noreferrer" className="col-span-2 rounded-lg bg-emerald-600 px-3 py-2 text-center text-sm font-extrabold text-white">Tripzy concierge on WhatsApp</a></div>
       </Sec>
     </div>

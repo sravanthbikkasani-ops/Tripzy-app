@@ -151,7 +151,7 @@ function globe(ctx: CanvasRenderingContext2D, W: number, H: number, A0: { lat: n
 }
 /** Animated route-map trace for one travel segment: self-drawing path, moving vehicle, waypoint pins and a distance / duration callout. */
 function routeLeg(ctx: CanvasRenderingContext2D, sc: Scene, local: number, W: number, H: number, A: FilmAssets) {
-  const lg = sc.media.leg!; const col = MODE_COL[lg.mode] || "#2563eb"; const gDur = Math.min(2.8, sc.duration * 0.34); const g = clamp(local / gDur); const pa = sc.media.points?.[0], pb = sc.media.points?.[1];
+  const lg = sc.media.leg!; const col = MODE_COL[lg.mode] || "#2563eb"; const useGlobe = !!lg.globe; const gDur = useGlobe ? Math.min(2.8, sc.duration * 0.34) : 0.0001; const g = useGlobe ? clamp(local / gDur) : 1; /* local hops, cabs and stops never show the globe */ const pa = sc.media.points?.[0], pb = sc.media.points?.[1];
   const GA = geoOf(pa ? { ...pa, label: pa.label || lg.from } : undefined, 0), GB = geoOf(pb ? { ...pb, label: pb.label || lg.to } : undefined, 3);
   if (g < 1) { globe(ctx, W, H, GA, GB, g, local, col); if (g > 0.55) { ctx.save(); ctx.globalAlpha = ease(clamp((g - 0.55) / 0.45)); ctx.drawImage(mapBackdrop(`${lg.from}|${lg.to}`, W, H), 0, 0); ctx.restore(); } }
   else ctx.drawImage(mapBackdrop(`${lg.from}|${lg.to}`, W, H), 0, 0);
@@ -163,14 +163,23 @@ function routeLeg(ctx: CanvasRenderingContext2D, sc: Scene, local: number, W: nu
   const hd = bez(p); const zoom = 1 + 0.28 * Math.sin(Math.PI * p) * mapAlpha; ctx.save(); ctx.globalAlpha = mapAlpha; ctx.translate(hd.x, hd.y); ctx.scale(zoom, zoom); ctx.translate(-hd.x, -hd.y);
   ctx.save(); ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.setLineDash(lg.mode === "flight" ? [4, 16] : []); ctx.strokeStyle = "rgba(15,23,42,.14)"; ctx.lineWidth = 12; ctx.beginPath(); for (let i = 0; i <= N; i++) { const q = bez(i / N); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); } ctx.stroke();
   const draw = (w: number, st: string) => { ctx.strokeStyle = st; ctx.lineWidth = w; ctx.beginPath(); for (let i = 0; i <= Math.round(N * p); i++) { const q = bez(i / N); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); } ctx.stroke(); };
-  draw(13, "#fff"); draw(8, col); ctx.restore();
+  draw(13, "#fff"); draw(8, col);
+  if (lg.mode === "train") { /* railway: sleepers across the track, a second rail, and a three-carriage train that follows the engine */
+    ctx.setLineDash([]); ctx.strokeStyle = "rgba(15,23,42,.55)"; ctx.lineWidth = 3; for (let i = 0; i <= Math.round(N * p); i += 2) { const q = bez(i / N), q2 = bez(Math.min(1, (i + 1) / N)); const an = Math.atan2(q2.y - q.y, q2.x - q.x) + Math.PI / 2; ctx.beginPath(); ctx.moveTo(q.x - Math.cos(an) * 9, q.y - Math.sin(an) * 9); ctx.lineTo(q.x + Math.cos(an) * 9, q.y + Math.sin(an) * 9); ctx.stroke(); }
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.beginPath(); for (let i = 0; i <= Math.round(N * p); i++) { const q = bez(i / N); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); } ctx.stroke();
+    for (let c = 1; c <= 3; c++) { const tp = Math.max(0, p - c * 0.032); if (tp <= 0) break; const q = bez(tp), q2 = bez(Math.min(1, tp + 0.01)); vehicle(ctx, "train", q.x, q.y, Math.atan2(q2.y - q.y, q2.x - q.x), 0.8); }
+  } else if (lg.mode === "bus") { /* highway: dashed centre line and a mile-marker dot every so often, the bus rolls with a gentle bounce */
+    ctx.setLineDash([14, 18]); ctx.strokeStyle = "#fde68a"; ctx.lineWidth = 3; ctx.beginPath(); for (let i = 0; i <= Math.round(N * p); i++) { const q = bez(i / N); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); } ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = "#fff"; ctx.strokeStyle = col; ctx.lineWidth = 3; for (const f of [0.25, 0.5, 0.75]) if (p > f) { const q = bez(f); ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, 6.3); ctx.fill(); ctx.stroke(); }
+  }
+  ctx.restore();
   pin(ctx, a.x, a.y, "#16a34a", lg.from, ease(clamp(mapT / 0.6)), 1); pin(ctx, b.x, b.y, "#dc2626", lg.to, p > 0.9 ? ease((p - 0.9) * 10) : 0.0001 * 0, -1);
-  const h = bez(p), h2 = bez(Math.min(1, p + 0.01)); const bob = Math.sin(local * 6) * 2; vehicle(ctx, lg.mode, h.x, h.y + bob, Math.atan2(h2.y - h.y, h2.x - h.x), 1.15);
+  const h = bez(p), h2 = bez(Math.min(1, p + 0.01)); const bob = Math.sin(local * (lg.mode === "bus" ? 9 : lg.mode === "train" ? 14 : 6)) * (lg.mode === "train" ? 1 : 2); vehicle(ctx, lg.mode, h.x, h.y + bob, Math.atan2(h2.y - h.y, h2.x - h.x), lg.mode === "bus" ? 1.35 : 1.15);
   // callout: distance / duration (only when real coordinates gave a distance)
   const mid = bez(0.5); const lines = [lg.mode === "cab" ? "Cab" : lg.mode[0].toUpperCase() + lg.mode.slice(1), ...(lg.km != null ? [`≈ ${Math.round(lg.km)} km`, `≈ ${lg.mins ? (lg.mins >= 90 ? `${Math.floor(lg.mins / 60)} h ${String(Math.round(lg.mins % 60)).padStart(2, "0")} min` : `${Math.max(1, Math.round(lg.mins))} min`) : ""}`] : [])]; const ca = ease(clamp((mapT - 0.8) / 0.7));
   ctx.save(); ctx.globalAlpha = ca; ctx.translate(mid.x, mid.y - 70 + (1 - ca) * 12); ctx.font = "800 24px system-ui, sans-serif"; const cw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 36; const chh = 18 + lines.length * 30; ctx.fillStyle = "#0f172a"; ctx.beginPath(); (ctx as any).roundRect?.(-cw / 2, -chh, cw, chh, 16); ctx.fill(); ctx.fillStyle = col; ctx.fillRect(-cw / 2 + 14, -chh + 10, 28, 4); ctx.fillStyle = "#fff"; ctx.textAlign = "center"; lines.forEach((l, i) => { ctx.fillStyle = i === 0 ? "#fff" : "#7dd3fc"; ctx.fillText(l, 0, -chh + 40 + i * 30); }); ctx.restore();
   ctx.restore();
-  ctx.save(); ctx.fillStyle = "rgba(15,23,42,.8)"; ctx.beginPath(); (ctx as any).roundRect?.(22, 22, 176, 40, 20); ctx.fill(); ctx.fillStyle = "#fff"; ctx.font = "800 18px system-ui, sans-serif"; ctx.textAlign = "left"; ctx.fillText(g < 0.6 ? "GLOBE VIEW" : "ROUTE MAP", 42, 49); ctx.restore();
+  ctx.save(); ctx.fillStyle = "rgba(15,23,42,.8)"; ctx.beginPath(); (ctx as any).roundRect?.(22, 22, 176, 40, 20); ctx.fill(); ctx.fillStyle = "#fff"; ctx.font = "800 18px system-ui, sans-serif"; ctx.textAlign = "left"; ctx.fillText(g < 0.6 ? "GLOBE VIEW" : lg.mode === "cab" || lg.mode === "walk" ? "STREET ROUTE" : "ROUTE MAP", 42, 49); ctx.restore();
   void A;
 }
 function pano(ctx: CanvasRenderingContext2D, sc: Scene, local: number, W: number, H: number, A: FilmAssets) {
@@ -186,9 +195,16 @@ function pano(ctx: CanvasRenderingContext2D, sc: Scene, local: number, W: number
   const hx = W * (0.28 + 0.44 * ((Math.sin((local / sc.duration) * Math.PI * 2) + 1) / 2)), hy = H * 0.5; const lab = sc.caption.title.split(",")[0]; ctx.font = "800 22px system-ui, sans-serif"; const tw = ctx.measureText(lab).width;
   ctx.fillStyle = "rgba(255,255,255,.95)"; ctx.beginPath(); (ctx as any).roundRect?.(hx - tw / 2 - 40, hy - 24, tw + 62, 48, 24); ctx.fill(); ctx.fillStyle = "#2563eb"; ctx.beginPath(); ctx.arc(hx - tw / 2 - 16, hy, 9, 0, 6.3); ctx.fill(); ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(hx - tw / 2 - 16, hy, 3.5, 0, 6.3); ctx.fill(); ctx.fillStyle = "#0f172a"; ctx.fillText(lab, hx - tw / 2 + 2, hy + 8); ctx.restore();
 }
+/** Branded scene card for a stop with no verified photo: soft gradient, slow drifting glows and the Tripzy wordmark. The caption layer prints the stop's name and note on top. */
+function brandCard(ctx: CanvasRenderingContext2D, sc: Scene, local: number, W: number, H: number) {
+  wash(ctx, W, H, "#1e3a8a", "#0ea5e9"); const t = local / Math.max(1, sc.duration);
+  for (const [x, y, r, a] of [[0.2 + 0.06 * t, 0.3, 0.42, 0.18], [0.8 - 0.06 * t, 0.7, 0.5, 0.14], [0.55, 0.15 + 0.05 * t, 0.3, 0.1]]) { const g = ctx.createRadialGradient(W * x, H * y, 0, W * x, H * y, H * r); g.addColorStop(0, `rgba(255,255,255,${a})`); g.addColorStop(1, "rgba(255,255,255,0)"); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); }
+  ctx.save(); ctx.globalAlpha = 0.16; ctx.fillStyle = "#fff"; ctx.font = `900 ${Math.round(H * 0.2)}px system-ui, sans-serif`; ctx.textAlign = "center"; ctx.fillText("tripzy", W / 2, H * 0.58); ctx.restore();
+}
 function sight(ctx: CanvasRenderingContext2D, sc: Scene, local: number, W: number, H: number, A: FilmAssets, idx: number) {
   wash(ctx, W, H, "#1e3a8a", "#0ea5e9"); const clip = sc.media.videoClipUrl ? A.videos.get(sc.media.videoClipUrl) : null;
   if (clip && iw(clip)) { cover(ctx, clip, 0, 0, W, H, 1); return; }
+  if (!sc.media.image) { brandCard(ctx, sc, local, W, H); return; } // no matching photo for this stop: a clean branded card, never someone else's picture
   const img = picOf(A, sc.media.image); const p = ease(local / sc.duration); const m = [[1, 1.14, -0.4, 0.4, 0.2, -0.2], [1.14, 1, 0.4, -0.4, -0.2, 0.2], [1.04, 1.16, 0.3, -0.3, -0.3, 0.3], [1.16, 1.03, -0.3, 0.3, 0.2, 0.0]][idx % 4];
   const L = (a: number, b: number) => a + (b - a) * p; cover(ctx, img, 0, 0, W, H, L(m[0], m[1]), L(m[2], m[3]), L(m[4], m[5]));
 }

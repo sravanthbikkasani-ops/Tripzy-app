@@ -6,7 +6,7 @@ import type { GenerateResponse, PlanRequest, PlanResponse } from "../src/shared/
 
 const LANGS = ["en-IN", "hi-IN", "kn-IN", "ta-IN", "te-IN"];
 
-const PURPOSES = ["planner", "agent", "stays", "transport"];
+const PURPOSES = ["planner", "agent", "stays", "transport", "briefing"];
 const MAX_CHARS = 40_000;
 
 /** task:"generate" — the in-app planner, agent chips, stay and transport suggestions all call Gemini through here, so GEMINI_API_KEY stays on the server. */
@@ -21,7 +21,7 @@ async function generate(b: Record<string, unknown>, req: Request): Promise<Respo
     return { role: m.role, parts: m.parts.map((p: any) => { if (typeof p?.text !== "string") throw new HttpError(400, "Parts must be text."); chars += p.text.length; return { text: p.text }; }) }; // eslint-disable-line @typescript-eslint/no-explicit-any
   });
   if (chars > MAX_CHARS) throw new HttpError(413, "That request is too long for the planner.");
-  const { text: out, model } = await geminiGenerate(contents, { json: b.json === true });
+  const { text: out, model } = await geminiGenerate(contents, { json: b.json === true, fast: b.purpose === "briefing" });
   return json({ text: out, model } satisfies GenerateResponse);
 }
 

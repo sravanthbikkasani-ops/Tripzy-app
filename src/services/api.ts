@@ -80,6 +80,8 @@ export const api = {
   /** Gemini — structured JSON itinerary */
   plan: (body: PlanRequest, signal?: AbortSignal) => request<PlanResponse>("/api/plan", { method: "POST", json: body, signal, timeoutMs: PLAN_TIMEOUT_MS }, "Gemini planner"),
   /** Gemini via the server (GEMINI_API_KEY never reaches the browser): free-form prompt in, text/JSON out. */
+  /** The readiness briefing: server uses the fast models, 900 tokens and an 8.5 s deadline, so the browser gives up after 12 s and retries once. */
+  brief: (body: Omit<GenerateRequest, "task" | "purpose">, signal?: AbortSignal) => request<GenerateResponse>("/api/plan", { method: "POST", json: { task: "generate", purpose: "briefing", ...body }, signal, timeoutMs: 12_000 }, "Gemini concierge"),
   generate: (body: Omit<GenerateRequest, "task">, signal?: AbortSignal) => request<GenerateResponse>("/api/plan", { method: "POST", json: { task: "generate", ...body }, signal, timeoutMs: PLAN_TIMEOUT_MS }, "Gemini planner"),
   /** Sarvam AI saaras:v4 speech-to-text */
   stt: (audio: Blob, language: SpeechLang, signal?: AbortSignal) => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildVideoTimeline, SCENE_TYPES, TEASER_SECONDS, FULL_MIN_SECONDS, type DirectorInput } from "../src/utils/videoDirector";
+import { buildVideoTimeline, SCENE_TYPES, TEASER_SECONDS, wantsGlobe, MAX_GLOBES, FULL_MIN_SECONDS, type DirectorInput } from "../src/utils/videoDirector";
 import { SAMPLE_TRIP, SAMPLE_ROUTE_POINTS } from "../src/data/sampleTripData";
 import { appTripToDirector } from "../src/utils/tripToDirector";
 import { findMedia, GET as mediaGET, clearMediaCache as srvMediaClear } from "../api/_lib/handlers/media";
@@ -75,10 +75,10 @@ const okUrl = (u?: string) => !!u && /^https:\/\/[^ ]+$/.test(u);
 describe("every scene is voiced and has a real picture", () => {
   for (const mode of ["teaser", "full"] as const) it(`${mode}: non-empty narration on every scene, valid image URLs, narration fits its scene`, async () => {
     const tl = await buildVideoTimeline(SAMPLE_TRIP, { mode });
-    for (const s of tl.scenes) { expect(s.narration.trim().length, `${s.id} ${s.type}`).toBeGreaterThan(2); expect(okUrl(s.media.image), `${s.id} image`).toBe(true); expect(s.narration.split(/\s+/).length / 2.6).toBeLessThanOrEqual(s.duration + 0.01); }
+    for (const s of tl.scenes) { expect(s.narration.trim().length, `${s.id} ${s.type}`).toBeGreaterThan(2); expect(okUrl(s.media.image) || s.media.card === true || s.type === "route-3d", `${s.id} image or branded card`).toBe(true); expect(s.narration.split(/\s+/).length / 2.6).toBeLessThanOrEqual(s.duration + 0.01); }
     expect(tl.scenes[0].start).toBe(0); expect(tl.scenes.at(-1)!.start + tl.scenes.at(-1)!.duration).toBeCloseTo(tl.total, 1);
   });
-  it("narration survives the thinnest trip (one stop, no photos, offline)", async () => { const tl = await buildVideoTimeline(tiny(), { mode: "full" }); expect(tl.scenes.every((s) => s.narration.trim().length > 2 && okUrl(s.media.image))).toBe(true); });
+  it("narration survives the thinnest trip (one stop, no photos, offline)", async () => { const tl = await buildVideoTimeline(tiny(), { mode: "full" }); expect(tl.scenes.every((s) => s.narration.trim().length > 2 && (okUrl(s.media.image) || s.media.card === true || s.type === "route-3d"))).toBe(true); });
 });
 describe("animated route-map trace scenes", () => {
   it("full tour has one trace per travel leg (Home → Boarding → Destination → Hotel) with mode and real distance", async () => {
@@ -352,4 +352,28 @@ describe("Gemini cascade: five current models, fail fast, then offline", () => {
     const t = Date.now(); await expect(geminiGenerate(q, { json: true })).rejects.toMatchObject({ status: 503 }); expect((globalThis.fetch as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(5); expect(Date.now() - t).toBeLessThan(2000);
   });
   it("the browser waits 25 s for /api/plan", async () => { const { PLAN_TIMEOUT_MS } = await import("../src/services/api"); expect(PLAN_TIMEOUT_MS).toBe(25_000); const src = readFileSync("src/services/api.ts", "utf8"); expect(src.match(/timeoutMs: PLAN_TIMEOUT_MS/g)!.length).toBe(3); expect(src).not.toMatch(/58_000/); });
+});
+
+describe("stop media matching, globe cap and mode animations", () => {
+  const trip = (): any => ({ ...SAMPLE_TRIP, stops: [{ id: "a", name: "Charminar", note: "Iconic monument", day: 1 }, { id: "b", name: "Lunch at Shadab", note: "Famous Hyderabadi Mutton Biryani", day: 1 }, { id: "c", name: "Laad Bazaar", day: 1 }], assets: { ...SAMPLE_TRIP.assets, photos: ["https://example.com/taj-mahal.jpg"] } });
+  it("a stop never borrows a pool photo: no own photo → food category photo (dine) or a branded card (explore)", async () => {
+    const tl = await buildVideoTimeline(trip(), { mode: "full" }); const st = (n: string) => tl.scenes.find((s) => s.type === "sightseeing" && s.caption.title === n)!;
+    expect(st("Charminar").media.card).toBe(true); expect(st("Charminar").media.image).toBeUndefined(); expect(st("Laad Bazaar").media.card).toBe(true);
+    expect(st("Lunch at Shadab").media.image).toMatch(/images\.unsplash\.com/); expect(st("Lunch at Shadab").media.image).not.toMatch(/taj/);
+  });
+  it("a stop's own resolved photo is used and marked real", async () => {
+    const t = trip(); t.stops[0].photoUrl = "https://upload.wikimedia.org/x/Charminar.jpg"; const tl = await buildVideoTimeline(t, { mode: "full" }); const c = tl.scenes.find((s) => s.caption.title === "Charminar")!;
+    expect(c.media.image).toBe(t.stops[0].photoUrl); expect(c.media.real).toBe(true);
+  });
+  it("the globe appears at most twice, only on long intercity legs; local hops and stop transfers never", async () => {
+    const pts = [{ label: "Home · Bengaluru", lat: 12.97, lng: 77.59, mode: "home" }, { label: "Kempegowda Airport", lat: 13.2, lng: 77.7, mode: "cab" }, { label: "Hyderabad Airport", lat: 17.24, lng: 78.43, mode: "flight" }, { label: "Hotel Hyderabad", lat: 17.36, lng: 78.47, mode: "stay" }, { label: "Back", lat: 12.97, lng: 77.59, mode: "flight" }];
+    const tl = await buildVideoTimeline({ ...trip(), points: pts }, { mode: "full" }); const legs = tl.scenes.filter((s) => s.media.leg);
+    const g = legs.filter((l) => l.media.leg!.globe); expect(g.length).toBeGreaterThanOrEqual(1); expect(g.length).toBeLessThanOrEqual(2); expect(g.every((l) => l.media.leg!.mode === "flight" && (l.media.leg!.km ?? 999) >= 150)).toBe(true);
+    expect(legs.filter((l) => l.media.leg!.mode === "cab").every((l) => !l.media.leg!.globe)).toBe(true);
+  });
+  it("wantsGlobe: flights yes, intercity train/bus only when long, cabs never", () => { expect(wantsGlobe("flight", 560)).toBe(true); expect(wantsGlobe("train", 700)).toBe(true); expect(wantsGlobe("bus", 40)).toBe(false); expect(wantsGlobe("cab", 900)).toBe(false); expect(MAX_GLOBES).toBe(2); });
+});
+describe("player stays link-free", () => {
+  it("the trailer and immersive preview contain no external links or street-view buttons", async () => { const fs = await import("node:fs"); for (const f of ["src/components/AITripTrailer.tsx", "src/components/TripImmersivePreview.tsx"]) { const t = fs.readFileSync(f, "utf8"); expect(t, f).not.toMatch(/<a\s|href=|google\.com\/maps|streetView|map_action=pano|window\.open/); } });
+  it("train and bus legs have their own renderer branches", async () => { const fs = await import("node:fs"); const t = fs.readFileSync("src/utils/filmRenderer.ts", "utf8"); expect(t).toMatch(/lg\.mode === "train"/); expect(t).toMatch(/lg\.mode === "bus"/); });
 });
